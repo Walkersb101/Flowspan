@@ -57,8 +57,12 @@ The viewer starts paused:
 | Escape | Quit |
 
 The unit cube is the simulation domain, with Y pointing up. The ImGui panel has
-play/pause, step, reset, CPU thread count, particle size, and floor grid controls,
-plus simulation timings. Turn on **ImGui widget examples** to browse sliders,
+play/pause, step, reset, timestep, CPU thread count, particle size, and floor grid
+controls. Diagnostics show maximum particle speed, maximum absolute grid
+divergence, and timings for gravity, advection, and collisions. Divergence is
+computed from the face velocities; the demo grid is unused, so it starts at zero.
+Diagnostics are sampled before advancing the next frame. Collapse that section
+to skip the diagnostic scans; their cost is excluded from step timings. Turn on **ImGui widget examples** to browse sliders,
 inputs, plots, and other widgets. Camera input and simulation shortcuts respect
 ImGui's mouse and keyboard capture. Escape quits globally. The floor grid is a
 visual reference, not the MAC cell grid.
@@ -84,7 +88,8 @@ is a quick timing tool for the demo, not a representative FLIP benchmark.
 
 ## Where to implement algorithms
 
-- `include/flip/simulation.hpp`: particle arrays and MAC grid data.
+- `include/flip/simulation.hpp`: particle arrays, MAC grid data, diagnostics, and stage timings.
+- `include/flip/parallel.hpp`: OpenMP work partitioning with range algorithms.
 - `src/simulation.cpp`: initialization, `Simulation::step(dt)`, and example CPU kernels.
 - `src/viewer.cpp`: camera, controls, and rendering; no solver logic.
 - `src/headless.cpp`: the same simulation core without rendering.
@@ -143,27 +148,34 @@ indexing must be valid in Release builds.
 | `w` | `(n, n, n+1)` | `(i+0.5, j+0.5, k) * h` |
 | `pressure`, `divergence` | `(n, n, n)` | `(i+0.5, j+0.5, k+0.5) * h` |
 
-OpenMP supplies both threading and SIMD without a custom thread pool or CPU
-intrinsics. Independent per-particle loops use:
+OpenMP divides work among threads; `parallel_for` uses
+`std::ranges::for_each` over each thread's contiguous index range. Independent
+particle kernels are written as:
 
 ```cpp
+#include "flip/parallel.hpp"
+
 float* vy = particles.vy.data();
-const auto count = particles.size();
-#pragma omp parallel for simd schedule(static)
-for (std::size_t i = 0; i < count; ++i)
+flip::parallel_for(particles.size(), [=](auto i) {
     vy[i] -= 9.81f * dt;
+});
 ```
 
-The end of each parallel loop is a synchronization barrier. Use `omp simd` on
-the contiguous inner X loop of a grid kernel and `omp parallel for` on its outer
-loop. `OMP_NUM_THREADS` controls workers; try 1, 4, and 8 to measure overhead.
+The helper returns after all workers finish. Each index is visited once, including
+when the count is not divisible by the number of threads. Do not share mutable
+state between iterations. Sequential grid traversal uses
+`for (int i : std::views::iota(0, field.nx))`; fills and checks use range algorithms.
+
+The compiler vectorizes the algorithms inside each thread's chunk in optimized
+builds. GCC's `omp simd` rejects `iota_view` iterators, so the helper uses automatic
+vectorization instead. Verify your own kernels with GCC's
+`-fopt-info-vec-optimized`; vectorization depends on the loop, compiler, and CPU.
+Gravity and advection were verified with GCC. The arrays use normal vector
+alignment, and no fast-math flags are enabled.
+
+`OMP_NUM_THREADS` controls workers; try 1, 4, and 8 to measure overhead.
 The default OpenMP limit can be excessive for this small demo. For explicit
 pinning, try `OMP_PROC_BIND=close OMP_PLACES=cores`.
-
-SIMD directives permit vectorization; emitted instructions depend on the compiler,
-CPU, and loop. GCC can report vectorized loops with `-fopt-info-vec-optimized`.
-The arrays have normal vector alignment: do not claim stronger alignment in
-OpenMP clauses. No fast-math flags are enabled.
 
 Particle-to-grid scattering has shared writes: do **not** copy the independent
 particle loop pattern into that stage. Choose atomics, cell-owned gathering, or
@@ -171,7 +183,7 @@ thread-local accumulation with a reduction. Likewise, use separate input and
 output buffers for a parallel Jacobi pressure iteration; an in-place update has
 different dependencies.
 
-The viewer uses a fixed `1/120` second step and limits catch-up work to eight
+The viewer starts with a fixed `1/120` second step, adjustable in ImGui, and limits catch-up work to eight
 steps per frame. Under load it discards excess wall time to keep controls usable.
 Add a CFL-based substep rule when your FLIP velocities require one. The headless
 runner advances an exact number of steps. The demo renderer draws small crosses;
@@ -183,3 +195,35 @@ References: [raylib](https://github.com/raysan5/raylib),
 [Catch2 CMake integration](https://github.com/catchorg/Catch2/blob/devel/docs/cmake-integration.md),
 [OpenMP parallel SIMD loops](https://www.openmp.org/spec-html/5.0/openmpsu67.html),
 [GCC OpenMP](https://gcc.gnu.org/onlinedocs/gcc/OpenMP.html).
+
+## Development conveniences
+
+Install the recommended VS Code CMake Tools and C/C++ extensions. Select the
+`debug` configure/build preset and a launch target (`flip_viewer`, `flip_headless`,
+or `flip_tests`), then press F5 with **Debug selected CMake target**. CMake Tools
+builds the selected target first. The supplied debugger configuration uses GDB
+on Linux and four OpenMP threads. Install GDB with `sudo apt install gdb` if needed;
+use a normal Debug preset for interactive debugging, because leak detection does
+not work under a debugger.
+
+`.clang-format` defines the C++ style; format on save is enabled for C++ files.
+To format manually, use `clang-format -i include/flip/*.hpp src/*.cpp tests/*.cpp`.
+The C/C++ extension provides a bundled formatter; install `clang-format` separately
+if you want to use the CLI.
+
+For memory and undefined behavior checks:
+
+```sh
+cmake --preset sanitizers
+cmake --build --preset sanitizers -j
+ctest --preset sanitizers
+```
+
+This headless Debug preset instruments project code with AddressSanitizer and
+UndefinedBehaviorSanitizer on GCC/Clang. UBSan errors fail tests rather than
+allowing execution to continue. It is a correctness build, not a performance
+benchmark. Stage timers add a small clock-reading overhead even in normal builds.
+
+GitHub Actions runs the headless Debug, Release, and sanitizer tests on pushes
+and pull requests. It can also be run manually from the Actions tab. CI uses
+Linux; the 3D viewer is checked locally rather than opened on CI runners.

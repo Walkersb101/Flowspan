@@ -5,13 +5,14 @@
 #include <cstring>
 #include <imgui.h>
 #include <omp.h>
+#include <ranges>
 #include <raylib.h>
 #include <rlImGui.h>
 #include <rlgl.h>
 
 namespace {
-void draw_particles(const flip::Particles& p, float radius) {
-    for (std::size_t i = 0; i < p.size(); ++i) {
+void draw_particles(const flip::Particles &p, float radius) {
+    for (auto i : std::views::iota(std::size_t{0}, p.size())) {
         rlCheckRenderBatchLimit(6);
         rlBegin(RL_LINES);
         rlColor4ub(75, 190, 245, 255);
@@ -26,7 +27,7 @@ void draw_particles(const flip::Particles& p, float radius) {
 }
 } // namespace
 
-int main(int argc, char** argv) {
+int main(int argc, char **argv) {
     const bool smoke = argc == 2 && std::strcmp(argv[1], "--smoke") == 0;
     SetConfigFlags(FLAG_WINDOW_RESIZABLE | FLAG_MSAA_4X_HINT);
     InitWindow(1280, 800, "FlipFluid | CPU simulation sandbox");
@@ -37,7 +38,7 @@ int main(int argc, char** argv) {
     flip::Simulation simulation;
     Camera3D camera{{2, 1.5f, 2}, {0.5f, 0.5f, 0.5f}, {0, 1, 0}, 45, CAMERA_PERSPECTIVE};
     float yaw = 0.8f, pitch = 0.4f, distance = 2.5f;
-    constexpr float dt = 1.0f / 120.0f;
+    float dt = 1.0f / 120.0f;
     double accumulator = 0.0, simulation_time = 0.0, step_ms = 0.0;
     bool paused = !smoke, show_grid = true;
     bool show_demo = false;
@@ -50,7 +51,7 @@ int main(int argc, char** argv) {
         BeginDrawing();
         ClearBackground({18, 23, 33, 255});
         rlImGuiBegin();
-        const auto& io = ImGui::GetIO();
+        const auto &io = ImGui::GetIO();
         bool toggle_play = !io.WantCaptureKeyboard && IsKeyPressed(KEY_SPACE);
         bool reset = !io.WantCaptureKeyboard && IsKeyPressed(KEY_R);
         bool single_step = paused && !io.WantCaptureKeyboard && IsKeyPressed(KEY_N);
@@ -59,7 +60,8 @@ int main(int argc, char** argv) {
         ImGui::SetNextWindowPos({16, 16}, ImGuiCond_FirstUseEver);
         ImGui::SetNextWindowSize({340, 0}, ImGuiCond_FirstUseEver);
         if (ImGui::Begin("Simulation", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
-            ImGui::Text("%s | %zu particles", paused ? "Paused" : "Running", simulation.particles.size());
+            ImGui::Text("%s | %zu particles", paused ? "Paused" : "Running",
+                        simulation.particles.size());
             ImGui::Text("t = %.2f s | %.3f ms/step", simulation_time, step_ms);
             if (ImGui::Button(paused ? "Play" : "Pause")) toggle_play = true;
             ImGui::SameLine();
@@ -71,9 +73,20 @@ int main(int argc, char** argv) {
             ImGui::Separator();
             if (ImGui::SliderInt("CPU threads", &threads, 1, omp_get_num_procs()))
                 omp_set_num_threads(threads);
+            if (ImGui::SliderFloat("Time step (s)", &dt, 1.0f / 240, 1.0f / 30, "%.5f"))
+                accumulator = 0;
             ImGui::Checkbox("Floor grid", &show_grid);
             ImGui::SliderFloat("Particle size", &particle_radius, 0.001f, 0.012f, "%.3f");
             ImGui::Checkbox("ImGui widget examples", &show_demo);
+            if (ImGui::CollapsingHeader("Diagnostics", ImGuiTreeNodeFlags_DefaultOpen)) {
+                const auto diagnostics = simulation.diagnostics();
+                ImGui::Text("Max particle speed: %.4f units/s", diagnostics.max_speed);
+                ImGui::Text("Grid max |div|: %.4f /s", diagnostics.max_abs_divergence);
+                ImGui::TextDisabled("Demo grid is unused; divergence is initially zero.");
+                ImGui::Text("Gravity: %.3f ms", simulation.timings.gravity_ms);
+                ImGui::Text("Advection: %.3f ms", simulation.timings.advection_ms);
+                ImGui::Text("Collisions: %.3f ms", simulation.timings.collisions_ms);
+            }
             ImGui::Separator();
             ImGui::TextUnformatted("Space: play/pause | N: step | R: reset");
             ImGui::TextUnformatted("Right drag: orbit | Wheel: zoom");
@@ -82,9 +95,16 @@ int main(int argc, char** argv) {
         ImGui::End();
         if (show_demo) ImGui::ShowDemoWindow(&show_demo);
 
-        if (toggle_play) { paused = !paused; accumulator = 0; single_step = false; }
+        if (toggle_play) {
+            paused = !paused;
+            accumulator = 0;
+            single_step = false;
+        }
         if (reset) {
-            simulation.reset(); simulation_time = 0; accumulator = 0; step_ms = 0;
+            simulation.reset();
+            simulation_time = 0;
+            accumulator = 0;
+            step_ms = 0;
         }
         if (!io.WantCaptureMouse && IsMouseButtonDown(MOUSE_BUTTON_RIGHT)) {
             const auto delta = GetMouseDelta();
@@ -113,7 +133,7 @@ int main(int argc, char** argv) {
 
         BeginMode3D(camera);
         if (show_grid) {
-            for (int i = 0; i <= 10; ++i) {
+            for (int i : std::views::iota(0, 11)) {
                 const float t = i / 10.0f;
                 DrawLine3D({t, 0, 0}, {t, 0, 1}, {45, 55, 70, 255});
                 DrawLine3D({0, 0, t}, {1, 0, t}, {45, 55, 70, 255});
@@ -125,9 +145,8 @@ int main(int argc, char** argv) {
         rlImGuiEnd();
         EndDrawing();
         if (smoke && ++frames == 3) {
-            const auto* draw_data = ImGui::GetDrawData();
-            if (!draw_data || draw_data->TotalVtxCount == 0 || simulation_time <= 0)
-                result = 1;
+            const auto *draw_data = ImGui::GetDrawData();
+            if (!draw_data || draw_data->TotalVtxCount == 0 || simulation_time <= 0) result = 1;
             TakeScreenshot("viewer-smoke.png");
             break;
         }

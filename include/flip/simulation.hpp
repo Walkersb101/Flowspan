@@ -23,7 +23,7 @@ struct Field3D {
         assert(i >= 0 && i < nx && j >= 0 && j < ny && k >= 0 && k < nz);
         return (static_cast<std::size_t>(k) * ny + j) * nx + i;
     }
-    float& operator()(int i, int j, int k) { return values[index(i, j, k)]; }
+    float &operator()(int i, int j, int k) { return values[index(i, j, k)]; }
     float operator()(int i, int j, int k) const { return values[index(i, j, k)]; }
 };
 
@@ -42,13 +42,26 @@ struct MacGrid {
     void clear();
 };
 
+struct Diagnostics {
+    float max_speed = 0;
+    float max_abs_divergence = 0;
+};
+
+struct StepTimings {
+    double gravity_ms = 0;
+    double advection_ms = 0;
+    double collisions_ms = 0;
+};
+
 class Simulation {
 public:
     Particles particles;
     MacGrid grid;
+    StepTimings timings;
     Simulation();
     void reset();
     void step(float dt);
+    Diagnostics diagnostics() const;
 
 private:
     void apply_gravity(float dt);
