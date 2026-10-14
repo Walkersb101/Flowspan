@@ -1,0 +1,22 @@
+name: CPU tests
+
+on: [push, pull_request, workflow_dispatch]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        preset: [headless-debug, headless-release, sanitizers]
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - name: Configure
+        run: cmake --preset ${{ matrix.preset }}
+      - name: Build
+        run: cmake --build --preset ${{ matrix.preset }} -j 2
+      - name: Test
+        run: ctest --preset ${{ matrix.preset }}

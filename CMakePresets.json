@@ -10,7 +10,8 @@
         "CMAKE_BUILD_TYPE": "Debug",
         "BUILD_TESTING": "ON",
         "FLIP_BUILD_VIEWER": "ON",
-        "FLIP_NATIVE": "OFF"
+        "FLIP_NATIVE": "OFF",
+        "FLIP_SANITIZERS": "OFF"
       }
     },
     {
@@ -33,13 +34,21 @@
       "inherits": "release",
       "binaryDir": "${sourceDir}/build/headless-release",
       "cacheVariables": { "FLIP_BUILD_VIEWER": "OFF" }
+    },
+    {
+      "name": "sanitizers",
+      "displayName": "Debug CPU tests with ASan and UBSan",
+      "inherits": "headless-debug",
+      "binaryDir": "${sourceDir}/build/sanitizers",
+      "cacheVariables": { "FLIP_SANITIZERS": "ON" }
     }
   ],
   "buildPresets": [
     { "name": "debug", "configurePreset": "debug", "configuration": "Debug" },
     { "name": "release", "configurePreset": "release", "configuration": "Release" },
     { "name": "headless-debug", "configurePreset": "headless-debug", "configuration": "Debug" },
-    { "name": "headless-release", "configurePreset": "headless-release", "configuration": "Release" }
+    { "name": "headless-release", "configurePreset": "headless-release", "configuration": "Release" },
+    { "name": "sanitizers", "configurePreset": "sanitizers", "configuration": "Debug" }
   ],
   "testPresets": [
     {
@@ -64,6 +73,12 @@
       "name": "headless-release",
       "inherits": "release",
       "configurePreset": "headless-release"
+    },
+    {
+      "name": "sanitizers",
+      "inherits": "headless-debug",
+      "configurePreset": "sanitizers",
+      "environment": { "UBSAN_OPTIONS": "halt_on_error=1:print_stacktrace=1" }
     }
   ]
 }
