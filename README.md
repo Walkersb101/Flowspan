@@ -1,13 +1,13 @@
 # FlipFluid CPU sandbox
 
-C++20 framework for writing a CPU FLIP solver, with an interactive 3D particle
+C++23 framework for writing a CPU FLIP solver, with an interactive 3D particle
 viewer and Dear ImGui options panel. The included simulation is **gravity and box
 collisions**, not a FLIP solver. Particle-to-grid transfers, pressure projection, and grid-to-particle
 transfers are yours to implement.
 
 ## Build and run
 
-Requires CMake 3.24+, Git, and a C++20 compiler with OpenMP (GCC works). The
+Requires CMake 3.24+, Git, and a C++23 compiler and standard library with OpenMP (GCC 13+ works). The
 viewer uses raylib 5.5; CMake uses an installed copy or fetches that version from
 GitHub on the first configure. Dear ImGui 1.92.7 and the raylib 5.5 rlImGui backend
 are also fetched for the viewer. Simulation computation stays on the CPU; raylib
@@ -148,26 +148,30 @@ indexing must be valid in Release builds.
 | `w` | `(n, n, n+1)` | `(i+0.5, j+0.5, k) * h` |
 | `pressure`, `divergence` | `(n, n, n)` | `(i+0.5, j+0.5, k+0.5) * h` |
 
-OpenMP divides work among threads; `parallel_for` uses
-`std::ranges::for_each` over each thread's contiguous index range. Independent
+OpenMP divides work among threads; `parallel_for_each` uses
+`std::ranges::for_each` over each thread's contiguous element range. Independent
 particle kernels are written as:
 
 ```cpp
 #include "flip/parallel.hpp"
 
-float* vy = particles.vy.data();
-flip::parallel_for(particles.size(), [=](auto i) {
-    vy[i] -= 9.81f * dt;
+flip::parallel_for_each(particles.vy, [dt](float& velocity) {
+    velocity -= 9.81f * dt;
 });
 ```
 
-The helper returns after all workers finish. Each index is visited once, including
+The helper returns after all workers finish. Each element is visited once, including
 when the count is not divisible by the number of threads. Do not share mutable
-state between iterations. Sequential grid traversal uses
-`for (int i : std::views::iota(0, field.nx))`; fills and checks use range algorithms.
+state between iterations. Particle components are joined with `std::views::zip`, so kernels operate on
+position and velocity references directly. Grid traversal uses
+`for (auto [i, j, k] : field.cells())`, which yields coordinates in x-fastest
+storage order. Fills and checks use range algorithms; repeated timesteps use
+`std::views::repeat`. Numeric `iota` ranges are used only to construct coordinate
+axes and reference grids. The zip and Cartesian views require a C++23 standard
+library; [GCC 13 added these](https://gcc.gnu.org/gcc-13/changes.html).
 
 The compiler vectorizes the algorithms inside each thread's chunk in optimized
-builds. GCC's `omp simd` rejects `iota_view` iterators, so the helper uses automatic
+builds. GCC's `omp simd` rejects class-based range iterators, so the helper uses automatic
 vectorization instead. Verify your own kernels with GCC's
 `-fopt-info-vec-optimized`; vectorization depends on the loop, compiler, and CPU.
 Gravity and advection were verified with GCC. The arrays use normal vector

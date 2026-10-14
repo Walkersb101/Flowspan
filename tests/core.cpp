@@ -42,6 +42,7 @@ TEST_CASE("Steps reject invalid time steps and mismatched arrays", "[simulation]
                       std::invalid_argument);
     simulation.particles.vx.pop_back();
     REQUIRE_THROWS_AS(simulation.step(0.01f), std::invalid_argument);
+    REQUIRE_THROWS_AS(simulation.diagnostics(), std::invalid_argument);
 }
 
 TEST_CASE("Gravity updates velocity before advection", "[simulation]") {
@@ -59,9 +60,9 @@ TEST_CASE("One and four threads give identical results within box bounds",
     constexpr float dt = 1.0f / 120;
     omp_set_dynamic(0);
     omp_set_num_threads(1);
-    std::ranges::for_each(std::views::iota(0, 240), [&](int) { serial.step(dt); });
+    std::ranges::for_each(std::views::repeat(dt, 240), [&](float dt) { serial.step(dt); });
     omp_set_num_threads(4);
-    std::ranges::for_each(std::views::iota(0, 240), [&](int) { parallel.step(dt); });
+    std::ranges::for_each(std::views::repeat(dt, 240), [&](float dt) { parallel.step(dt); });
     REQUIRE(serial.particles.x == parallel.particles.x);
     REQUIRE(serial.particles.y == parallel.particles.y);
     REQUIRE(serial.particles.z == parallel.particles.z);
@@ -97,10 +98,8 @@ TEST_CASE("Diagnostics measure particle speed and staggered grid divergence", "[
     simulation.particles.vx[0] = 3;
     simulation.particles.vy[0] = 4;
     simulation.particles.vz[0] = 0;
-    for (int k : std::views::iota(0, simulation.grid.u.nz))
-        for (int j : std::views::iota(0, simulation.grid.u.ny))
-            for (int i : std::views::iota(0, simulation.grid.u.nx))
-                simulation.grid.u(i, j, k) = i * flip::MacGrid::spacing;
+    for (auto [i, j, k] : simulation.grid.u.cells())
+        simulation.grid.u(i, j, k) = i * flip::MacGrid::spacing;
     const auto diagnostics = simulation.diagnostics();
     REQUIRE_THAT(diagnostics.max_speed, Catch::Matchers::WithinAbs(5, 1e-6));
     REQUIRE_THAT(diagnostics.max_abs_divergence, Catch::Matchers::WithinAbs(1, 1e-6));
@@ -116,10 +115,18 @@ TEST_CASE("Parallel ranges visit every element once with uneven and empty chunks
         omp_set_num_threads(workers);
         for (std::size_t count : {0, 1, 43}) {
             std::vector<int> visits(count);
-            flip::parallel_for(count, [&](auto i) { ++visits[i]; });
+            flip::parallel_for_each(visits, [](int &visits) { ++visits; });
             REQUIRE(std::ranges::all_of(visits, [](int visits) { return visits == 1; }));
         }
     }
+}
+
+TEST_CASE("Cell traversal visits every coordinate in storage order", "[grid]") {
+    flip::Field3D field(2, 3, 4);
+    std::vector<std::size_t> indices;
+    for (auto [i, j, k] : field.cells())
+        indices.push_back(field.index(i, j, k));
+    REQUIRE(std::ranges::equal(indices, std::views::iota(std::size_t{0}, field.values.size())));
 }
 
 TEST_CASE("Reset clears stage timings", "[diagnostics]") {

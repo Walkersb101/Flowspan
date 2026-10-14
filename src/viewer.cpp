@@ -12,16 +12,16 @@
 
 namespace {
 void draw_particles(const flip::Particles &p, float radius) {
-    for (auto i : std::views::iota(std::size_t{0}, p.size())) {
+    for (auto [x, y, z] : std::views::zip(p.x, p.y, p.z)) {
         rlCheckRenderBatchLimit(6);
         rlBegin(RL_LINES);
         rlColor4ub(75, 190, 245, 255);
-        rlVertex3f(p.x[i] - radius, p.y[i], p.z[i]);
-        rlVertex3f(p.x[i] + radius, p.y[i], p.z[i]);
-        rlVertex3f(p.x[i], p.y[i] - radius, p.z[i]);
-        rlVertex3f(p.x[i], p.y[i] + radius, p.z[i]);
-        rlVertex3f(p.x[i], p.y[i], p.z[i] - radius);
-        rlVertex3f(p.x[i], p.y[i], p.z[i] + radius);
+        rlVertex3f(x - radius, y, z);
+        rlVertex3f(x + radius, y, z);
+        rlVertex3f(x, y - radius, z);
+        rlVertex3f(x, y + radius, z);
+        rlVertex3f(x, y, z - radius);
+        rlVertex3f(x, y, z + radius);
         rlEnd();
     }
 }

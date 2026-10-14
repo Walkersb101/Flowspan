@@ -2,6 +2,8 @@
 
 #include <cassert>
 #include <cstddef>
+#include <ranges>
+#include <tuple>
 #include <vector>
 
 namespace flip {
@@ -12,6 +14,7 @@ struct Particles {
     std::vector<float> vx, vy, vz;
     std::size_t size() const { return x.size(); }
     void resize(std::size_t count);
+    void validate() const;
 };
 
 struct Field3D {
@@ -19,6 +22,14 @@ struct Field3D {
     std::vector<float> values;
 
     Field3D(int nx, int ny, int nz);
+    auto cells() const {
+        return std::views::cartesian_product(std::views::iota(0, nz), std::views::iota(0, ny),
+                                             std::views::iota(0, nx)) |
+               std::views::transform([](auto cell) {
+                   auto [k, j, i] = cell;
+                   return std::tuple{i, j, k};
+               });
+    }
     std::size_t index(int i, int j, int k) const {
         assert(i >= 0 && i < nx && j >= 0 && j < ny && k >= 0 && k < nz);
         return (static_cast<std::size_t>(k) * ny + j) * nx + i;
