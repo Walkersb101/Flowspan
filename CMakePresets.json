@@ -1,0 +1,69 @@
+{
+  "version": 5,
+  "cmakeMinimumRequired": { "major": 3, "minor": 24, "patch": 0 },
+  "configurePresets": [
+    {
+      "name": "debug",
+      "displayName": "Debug with viewer",
+      "binaryDir": "${sourceDir}/build/debug",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "BUILD_TESTING": "ON",
+        "FLIP_BUILD_VIEWER": "ON",
+        "FLIP_NATIVE": "OFF"
+      }
+    },
+    {
+      "name": "release",
+      "displayName": "Release with viewer",
+      "inherits": "debug",
+      "binaryDir": "${sourceDir}/build/release",
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "Release" }
+    },
+    {
+      "name": "headless-debug",
+      "displayName": "Debug without graphics",
+      "inherits": "debug",
+      "binaryDir": "${sourceDir}/build/headless-debug",
+      "cacheVariables": { "FLIP_BUILD_VIEWER": "OFF" }
+    },
+    {
+      "name": "headless-release",
+      "displayName": "Release without graphics",
+      "inherits": "release",
+      "binaryDir": "${sourceDir}/build/headless-release",
+      "cacheVariables": { "FLIP_BUILD_VIEWER": "OFF" }
+    }
+  ],
+  "buildPresets": [
+    { "name": "debug", "configurePreset": "debug", "configuration": "Debug" },
+    { "name": "release", "configurePreset": "release", "configuration": "Release" },
+    { "name": "headless-debug", "configurePreset": "headless-debug", "configuration": "Debug" },
+    { "name": "headless-release", "configurePreset": "headless-release", "configuration": "Release" }
+  ],
+  "testPresets": [
+    {
+      "name": "debug",
+      "configurePreset": "debug",
+      "configuration": "Debug",
+      "output": { "outputOnFailure": true },
+      "execution": { "noTestsAction": "error" }
+    },
+    {
+      "name": "release",
+      "inherits": "debug",
+      "configurePreset": "release",
+      "configuration": "Release"
+    },
+    {
+      "name": "headless-debug",
+      "inherits": "debug",
+      "configurePreset": "headless-debug"
+    },
+    {
+      "name": "headless-release",
+      "inherits": "release",
+      "configurePreset": "headless-release"
+    }
+  ]
+}
