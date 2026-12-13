@@ -96,17 +96,39 @@ To build the headless runner without downloading dependencies, configure with
 The headless executable advances 240 fixed steps and prints time per step. This
 is a quick timing tool for the demo, not a representative FLIP benchmark.
 
+## Component map
+
+Start in [apps](apps) for executable entry points. Each executable chooses
+its solver and transport. Public contracts live under [include](include).
+Implementation files and private numerical helpers live under [src](src).
+
+| CMake target | Where to work | Responsibility |
+|---|---|---|
+| `sim` | [include/sim](include/sim) | Lattices, fields, particle storage, sampling and analytical models |
+| `sim_sync` | [include/sync](include/sync) and [src/sync](src/sync) | Time windows, accepted state, peer agreement and in-process exchange |
+| `flip_core` | [src/flip](src/flip) | Single-domain FLIP step, transfers, extrapolation, pressure and walls |
+| `flip_split` | [src/flip/split](src/flip/split) | Per-domain FLIP, pressure halos, particle migration and the two-domain driver |
+| `sim_mpi` | [src/mpi](src/mpi) | Optional MPI transport, packet validation and traffic counters |
+| `flip_ui` | [cmake/Viewer.cmake](cmake/Viewer.cmake) | Optional graphics dependencies for [the viewer](apps/viewer.cpp) |
+
+The ordinary solver and viewer build without MPI. The split solver talks
+to a peer through the exchange contract. The MPI implementation has no
+dependency on FLIP or the wave benchmark. A new transport implements that
+contract and is selected by an application. The split tank still requires
+identical timesteps. The general time-window helper permits local substeps
+for participants that implement the necessary exchange semantics.
+
+Add sources to the nearest component's `CMakeLists.txt` and regression
+cases to the matching directory under [tests](tests). The existing
+`flip_tests` executable runs all Catch2 cases.
+
 ## Solver stages
 
-- `include/flip/simulation.hpp`: particle arrays, MAC grid data, diagnostics, and stage timings.
-- `include/flip/parallel.hpp`: OpenMP work partitioning with range algorithms.
-- `src/simulation.cpp`: initialization, `Simulation::step(dt)`, and particle-to-grid transfer.
-- `src/projection.cpp`: box walls and the free-surface pressure solve.
-- `src/transfer.cpp`: velocity extrapolation and grid-to-particle transfer.
-- `src/viewer.cpp`: camera, controls, and rendering; no solver logic.
-- `src/headless.cpp`: the same simulation core without rendering.
-- `tests/core.cpp`: Catch2 cases for indexing, reset, invalid inputs, integration,
-  box bounds, and identical results with one and four threads.
+[Simulation::step](src/flip/simulation.cpp) coordinates the timestep.
+[Transfer](src/flip/transfer.cpp) contains both directions of particle-grid
+exchange. [Extrapolation](src/flip/extrapolation.cpp) builds and applies
+velocity stencils. [Projection](src/flip/projection.cpp) enforces box walls
+and solves for free-surface pressure.
 
 Each call to `Simulation::step(dt)` performs these stages.
 
@@ -136,7 +158,7 @@ residual is below 1e-4 or 1e-5 times its initial value. It stops after at most
 ## Adding ImGui options
 
 Add widgets inside the `ImGui::Begin("Simulation", ...)` block in
-`src/viewer.cpp`. Bind them directly to viewer state or to fields you add to
+`apps/viewer.cpp`. Bind them directly to viewer state or to fields you add to
 `Simulation`; the simulation runs after the panel, so changes take effect in
 the next step. For example, the existing display size control is:
 
@@ -238,7 +260,7 @@ use a normal Debug preset for interactive debugging, because leak detection does
 not work under a debugger.
 
 `.clang-format` defines the C++ style; format on save is enabled for C++ files.
-To format manually, use `clang-format -i include/flip/*.hpp src/*.cpp tests/*.cpp`.
+To format manually, use `git ls-files -z '*.hpp' '*.cpp' | xargs -0 clang-format -i`.
 The C/C++ extension provides a bundled formatter; install `clang-format` separately
 if you want to use the CLI.
 

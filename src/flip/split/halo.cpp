@@ -1,0 +1,57 @@
+#include "halo.hpp"
+
+#include <algorithm>
+#include <cmath>
+
+namespace flip::split_detail {
+
+using sim::sync::StepExchange;
+using sim::sync::Stage;
+
+void exchange_masks(MacGrid &grid, bool left, StepExchange &exchange) {
+    std::vector<std::uint8_t> local, peer;
+    local.reserve(halo * n * n);
+    visit_columns(left ? half - halo : halo, halo, grid.cells, [&](int i, int j, int k) {
+        local.push_back(grid.cell_types[grid.pressure.index(i, j, k)] == CellType::fluid);
+    });
+    exchange.swap(Stage::velocity, std::span<const std::uint8_t>{local}, peer, local.size());
+    std::size_t index = 0;
+    visit_columns(left ? half : 0, halo, grid.cells, [&](int i, int j, int k) {
+        grid.cell_types[grid.pressure.index(i, j, k)] = peer[index++] ? CellType::fluid : CellType::air;
+    });
+}
+
+// The left domain owns the shared u face. Send owner columns, including
+// tangential components, for extrapolation and grid-to-particle interpolation.
+double exchange_velocity(MacGrid &grid, bool left, StepExchange &exchange) {
+    double mismatch = 0;
+    auto &[u, v, w] = grid.velocity;
+    const auto fields = {&u, &v, &w};
+    std::vector<float> local, peer;
+    local.reserve(halo * n * (3 * n + 2) + n * n);
+    for (auto *field : fields) {
+        const bool normal = field == &u;
+        const int first = left ? half - halo : halo + normal;
+        visit_columns(first, halo + (left && normal), field->lattice, [&](int i, int j, int k) {
+            local.push_back((*field)(i, j, k));
+        });
+    }
+    const std::size_t expected = left ? local.size() - n * n : local.size() + n * n;
+    exchange.swap(Stage::velocity, std::span<const float>{local}, peer, expected);
+    std::size_t index = 0;
+    for (auto *field : fields) {
+        const bool normal = field == &u;
+        const int first = left ? half + normal : 0;
+        visit_columns(first, halo + (!left && normal), field->lattice, [&](int i, int j, int k) {
+            if (!left && normal && i == halo) {
+                const auto cell = grid.pressure.index(i, j, k);
+                if (grid.cell_types[cell] == CellType::fluid && grid.cell_types[cell - 1] == CellType::fluid)
+                    mismatch = std::max(mismatch, std::abs(double(u(i, j, k)) - peer[index]));
+            }
+            (*field)(i, j, k) = peer[index++];
+        });
+    }
+    return mismatch;
+}
+
+} // namespace flip::split_detail

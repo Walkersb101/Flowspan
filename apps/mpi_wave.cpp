@@ -1,8 +1,5 @@
-#define OMPI_SKIP_MPICXX 1
-#define MPICH_SKIP_MPICXX 1
-#include <mpi.h>
+#include "mpi/exchange.hpp"
 
-#include "flip/exchange.hpp"
 #include "flip/pressure_batch.hpp"
 #include "flip/split.hpp"
 #include "flip/wave.hpp"
@@ -15,141 +12,35 @@
 #include <cstdlib>
 #include <iomanip>
 #include <iostream>
-#include <limits>
 #include <optional>
 #include <span>
 #include <stdexcept>
-#include <string>
 #include <string_view>
 #include <sys/resource.h>
 #include <vector>
 
 namespace {
 
+using sim::mpi::check_mpi;
+using sim::mpi::MpiExchange;
+
 const MPI_Comm world = MPI_COMM_WORLD;
 
-void check_mpi(int status) {
-    if (status == MPI_SUCCESS) return;
-    char message[MPI_MAX_ERROR_STRING];
-    int length = 0;
-    MPI_Error_string(status, message, &length);
-    throw std::runtime_error(std::string(message, length));
+std::size_t bounded_capacity(sim::sync::Stage stage) {
+    // Each StepExchange packet starts with four uint64_t fields.
+    constexpr std::size_t split_header_bytes = 4 * sizeof(std::uint64_t);
+    constexpr std::size_t n = flip::MacGrid::resolution;
+    switch (stage) {
+    case sim::sync::Stage::pressure:
+        return split_header_bytes + 2 * flip::pressure_batch * n * n * (sizeof(float) + 1);
+    case sim::sync::Stage::convergence:
+        return split_header_bytes + std::max(2 * sizeof(float), sizeof(std::uint32_t));
+    case sim::sync::Stage::diagnostics:
+        return split_header_bytes + 7 * sizeof(double);
+    default:
+        return 0;
+    }
 }
-
-struct Traffic {
-    std::uint64_t exchanges = 0;
-    std::uint64_t payload_sent = 0;
-    std::uint64_t payload_received = 0;
-    std::uint64_t header_bytes = 0;
-    std::uint64_t sendrecv_calls = 0;
-    double wait_seconds = 0;
-};
-
-class MpiExchange final : public flip::Exchange {
-public:
-    explicit MpiExchange(int peer) : peer_(peer) {}
-
-    void begin_step(std::uint64_t step) {
-        step_ = step;
-        sequence_ = 0;
-    }
-
-    void swap(flip::Stage stage, std::span<const std::byte> outgoing,
-              std::vector<std::byte> &incoming) override {
-        const auto capacity = bounded_capacity(stage);
-        if (capacity != 0) {
-            // StepExchange validates the embedded protocol header and sample count.
-            if (outgoing.size() > capacity)
-                throw std::length_error("split packet exceeds its MPI transport bound");
-            // Keep the receive storage at its high-water size: shrinking it to
-            // the packet length would zero-fill the unused tail on every swap.
-            if (receive_storage_.size() < capacity) receive_storage_.resize(capacity);
-            const auto received = sendrecv(outgoing, std::span(receive_storage_).first(capacity),
-                                           bounded_tag, MPI_ANY_TAG);
-            incoming.assign(receive_storage_.begin(), receive_storage_.begin() + received);
-            ++sequence_;
-        } else {
-            const auto received_size = exchange_header(static_cast<std::uint64_t>(stage), outgoing.size());
-            if (std::max<std::uint64_t>(outgoing.size(), received_size) > std::numeric_limits<int>::max())
-                throw std::length_error("exchange exceeds MPI byte count limit");
-
-            incoming.resize(received_size);
-            if ((!outgoing.empty() || !incoming.empty()) &&
-                sendrecv(outgoing, incoming, payload_tag, payload_tag) != incoming.size())
-                throw std::runtime_error("exchange payload length differs from its header");
-        }
-        ++traffic.exchanges;
-        traffic.payload_sent += outgoing.size();
-        traffic.payload_received += incoming.size();
-    }
-
-    void finish_step() {
-        if (exchange_header(std::numeric_limits<std::uint64_t>::max(), 0) != 0)
-            throw std::runtime_error("unexpected payload at end of MPI step");
-    }
-
-    Traffic traffic;
-
-private:
-    static constexpr int header_tag = 0;
-    static constexpr int payload_tag = 1;
-    static constexpr int bounded_tag = 2;
-    using Header = std::array<std::uint64_t, 4>;
-
-    static std::size_t bounded_capacity(flip::Stage stage) {
-        // Each StepExchange packet starts with four uint64_t fields.
-        constexpr std::size_t split_header_bytes = 4 * sizeof(std::uint64_t);
-        constexpr std::size_t n = flip::MacGrid::resolution;
-        switch (stage) {
-        case flip::Stage::pressure:
-            return split_header_bytes + 2 * flip::pressure_batch * n * n * (sizeof(float) + 1);
-        case flip::Stage::convergence:
-            return split_header_bytes + std::max(2 * sizeof(float), sizeof(std::uint32_t));
-        case flip::Stage::diagnostics:
-            return split_header_bytes + 7 * sizeof(double);
-        default:
-            return 0;
-        }
-    }
-
-    std::size_t sendrecv(std::span<const std::byte> outgoing, std::span<std::byte> incoming,
-                         int send_tag, int receive_tag) {
-        MPI_Status status;
-        const double start = MPI_Wtime();
-        ++traffic.sendrecv_calls;
-        check_mpi(MPI_Sendrecv(outgoing.data(), static_cast<int>(outgoing.size()), MPI_BYTE,
-                               peer_, send_tag, incoming.data(), static_cast<int>(incoming.size()),
-                               MPI_BYTE, peer_, receive_tag, world, &status));
-        traffic.wait_seconds += MPI_Wtime() - start;
-        if (status.MPI_TAG != send_tag)
-            throw std::runtime_error("MPI peers disagree on exchange framing");
-        int count = 0;
-        check_mpi(MPI_Get_count(&status, MPI_BYTE, &count));
-        if (count < 0 || static_cast<std::size_t>(count) > incoming.size())
-            throw std::runtime_error("invalid MPI exchange byte count");
-        return static_cast<std::size_t>(count);
-    }
-
-    std::uint64_t exchange_header(std::uint64_t stage, std::uint64_t bytes) {
-        const Header sent{step_, stage, sequence_, bytes};
-        Header received{};
-        // Both first messages accept either framing tag. A mismatch becomes
-        // a tag or truncation error and reaches MPI_Abort in main.
-        if (sendrecv(std::as_bytes(std::span{sent}), std::as_writable_bytes(std::span{received}),
-                     header_tag, MPI_ANY_TAG) != sizeof(Header))
-            throw std::runtime_error("invalid MPI exchange header length");
-        traffic.header_bytes += sizeof(Header);
-        if (!std::equal(sent.begin(), sent.end() - 1, received.begin()))
-            throw std::runtime_error("exchange step, stage or sequence differs from peer");
-        ++sequence_;
-        return received.back();
-    }
-
-    std::vector<std::byte> receive_storage_;
-    int peer_;
-    std::uint64_t step_ = 0;
-    std::uint64_t sequence_ = 0;
-};
 
 using flip::wave::Case;
 struct Scenario {
@@ -271,7 +162,7 @@ bool run(Scenario scenario, const Options &options, int rank) {
     if (reference && !verify_step(local, *reference, seen, scenario, rank, 0))
         return false;
 
-    MpiExchange exchange(1 - rank);
+    MpiExchange exchange(world, 1 - rank, bounded_capacity);
     std::uint64_t pressure_exchanges = 0;
     double step_seconds = 0;
     check_mpi(MPI_Barrier(world));

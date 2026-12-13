@@ -1,5 +1,4 @@
 #include "flip/simulation.hpp"
-#include "sim/sampling.hpp"
 
 #include <algorithm>
 #include <array>
@@ -119,30 +118,6 @@ void apply_stencils(Field3D &field, const Stencils &stencils) {
         values[face] = sum / std::popcount(samples);
     }
 }
-
-void gather(const Particles &particles, std::vector<float> &velocity, const Field3D &current,
-            const Field3D &previous, std::vector<float> &blended, float ratio,
-            std::array<float, 3> offsets) {
-    // Interpolation is linear. Blend contiguous faces once, then sample one field per particle.
-    blended.resize(current.values.size());
-#pragma omp simd
-    for (std::size_t i = 0; i < blended.size(); ++i)
-        blended[i] = current.values[i] - ratio * previous.values[i];
-    const int row = current.lattice.nx, plane = row * current.lattice.ny;
-    const float origin_x = current.lattice.origin[0] / MacGrid::spacing;
-#pragma omp parallel for simd
-    for (std::size_t index = 0; index < particles.size(); ++index) {
-        const auto [i, x] = sim::clamped_axis(
-            particles.x[index] / MacGrid::spacing - offsets[0] - origin_x, current.lattice.nx);
-        const auto [j, y] = sim::clamped_axis(
-            particles.y[index] / MacGrid::spacing - offsets[1], current.lattice.ny);
-        const auto [k, z] = sim::clamped_axis(
-            particles.z[index] / MacGrid::spacing - offsets[2], current.lattice.nz);
-        const int offset = i + row * j + plane * k;
-        const float change = sim::trilinear(blended.data(), offset, row, plane, x, y, z);
-        velocity[index] = change + ratio * velocity[index];
-    }
-}
 } // namespace
 
 void MacGrid::extrapolate() {
@@ -163,10 +138,4 @@ void MacGrid::extrapolate_from_stencils() {
     apply_stencils<2>(velocity.w, extrapolation_stencils[2]);
 }
 
-void Simulation::transfer_grid_to_particles(float flip_ratio) {
-    particles.validate();
-    gather(particles, particles.vx, grid.velocity.u, grid.previous.u, blended_faces, flip_ratio, sim::StaggeredFaces::x_offset);
-    gather(particles, particles.vy, grid.velocity.v, grid.previous.v, blended_faces, flip_ratio, sim::StaggeredFaces::y_offset);
-    gather(particles, particles.vz, grid.velocity.w, grid.previous.w, blended_faces, flip_ratio, sim::StaggeredFaces::z_offset);
-}
 } // namespace flip

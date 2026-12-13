@@ -75,7 +75,7 @@ Specify when boundary samples are valid and how crossings reach the neighbour
 during substeps. Compare integrated fluxes and impulses over the same interval.
 Do not equate a final velocity sample with a window average.
 
-Start from the existing [window helper](../include/sim/time_window.hpp).
+Start from the existing [window helper](../include/sync/time_window.hpp).
 Its single initial exchange cannot by itself enforce end-of-window agreement.
 Keep trial transfers private. If interface iteration fails, restore both
 clocks, solver histories and pending transfers, then retry a shorter window

@@ -1,6 +1,6 @@
 #include "flip/simulation.hpp"
 
-#include "sim/time_window.hpp"
+#include "sync/time_window.hpp"
 #include <chrono>
 #include <iostream>
 #include <omp.h>
