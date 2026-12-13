@@ -13,7 +13,26 @@ real workloads when performance matters. Hand-optimize a loop only when profilin
 identifies it as a bottleneck and measurements show a meaningful benefit that
 justifies the extra complexity. Document any assumptions the optimization relies on.
 
-## 2. Make structure a deliberate decision
+## 2. Treat modularity and reuse as design priorities
+
+Plan for a large codebase. Before adding code, identify its owner, callers,
+dependencies, and the existing implementation that can be reused. Keep shared
+math in one place when its units, assumptions and numerical order agree.
+Extract a reusable component when responsibilities diverge or callers need
+the same behavior. Avoid speculative interfaces and duplicated solver logic.
+
+Keep dependencies pointing inward. Geometry and numerical primitives stay
+independent of solvers. Synchronization owns time, protocol and acceptance.
+FLIP owns fluid equations, marker ownership and boundary data. MPI transports
+messages without knowing the fluid model. Applications assemble components
+and own presentation, command-line parsing and benchmark reporting.
+
+Keep public contracts small in `include/<component>`, implementation details
+in `src/<component>`, executable entry points in `apps`, and matching tests in
+`tests/<component>`. Register files in the component's CMake target. Keep
+optional dependencies optional. Update the README component map when a
+boundary changes. Check that a reusable component can build and be tested
+independently of its optional callers.
 
 Give each module and function a clear responsibility. Choose boundaries, data
 ownership, and dependencies based on how the solver works and how the code is
@@ -81,6 +100,33 @@ Keep portable builds working. Use the native Release build for local SIMD
 measurements and verify generated instructions when a speedup depends on
 vectorization. Treat changes to floating-point precision, compiler math flags,
 and convergence criteria as numerical changes and validate them accordingly.
+
+## 7. Use Google C++ formatting
+
+The root `.clang-format` is authoritative. Use the pinned clang-format 19.1.7
+through `uv run tools/format.py` before committing C++ changes. Verify with
+`uv run tools/format.py --check`. Configure editors to use the repository
+style. Do not reformat generated or third-party code. Keep broad formatting
+changes separate from functional changes for review.
+
+## 8. Test behavior and maintain full line coverage
+
+Target 100% executable-line coverage of project C++ under `include/`, `src/`
+and `apps/`. Include optional MPI and viewer paths. Run `uv run tools/coverage.py`
+to collect a fresh report. Inspect uncovered lines and keep adding meaningful
+tests until the target is met. Report branch coverage separately. Never remove
+checks, hide executable lines, or relax tolerances to raise a coverage score.
+
+Test each component in isolation and its contracts in integration. For a
+defect, reproduce the failing behavior with a regression test before closing
+the fix. Cover invalid inputs, exceptions, partial exchanges, rejected steps,
+replay, concurrency and boundaries where relevant. Assert observable outcomes
+with an independent expected result. Give tests involving peers timeouts.
+Exercise real transports alongside controlled fault injection.
+
+Coverage complements the numerical, sanitizer and benchmark requirements above.
+If an environment prevents a check, identify the blocker, affected code and
+remaining verification. Never claim full coverage from a partial build.
 
 ## References
 

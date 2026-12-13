@@ -259,10 +259,9 @@ on Linux and four OpenMP threads. Install GDB with `sudo apt install gdb` if nee
 use a normal Debug preset for interactive debugging, because leak detection does
 not work under a debugger.
 
-`.clang-format` defines the C++ style; format on save is enabled for C++ files.
-To format manually, use `git ls-files -z '*.hpp' '*.cpp' | xargs -0 clang-format -i`.
-The C/C++ extension provides a bundled formatter; install `clang-format` separately
-if you want to use the CLI.
+`.clang-format` selects Google C++ style. VS Code formats on save using the
+repository configuration. Run `uv run tools/format.py` to apply the pinned
+clang-format 19.1.7 and `uv run tools/format.py --check` to reproduce CI.
 
 For memory and undefined behavior checks:
 
@@ -388,3 +387,19 @@ OMP_NUM_THREADS=1 mpiexec -n 2 --mca pml ob1 --mca btl self,tcp \
 
 Loopback exercises TCP serialization and transport on one machine. It
 cannot measure inter-host latency or verify deployment on a cluster.
+
+## Coverage
+
+Run `uv run tools/coverage.py` with GCC, gcov, CMake, Open MPI and the
+viewer development dependencies installed. The command builds the Debug
+suite with MPI and the viewer enabled, runs it with coverage counters,
+then measures both full-length command-line simulations with instrumented
+drivers and optimized solver libraries. The Debug suite measures the solver
+itself. Viewer tests script UI and drawing calls without opening a display.
+
+Open `build/coverage/index.html` for line and branch details. The line
+gate covers project C++ in `apps`, `include` and `src`, merging template
+instances by source line and ignoring non-code lines such as closing braces.
+Tests and dependency sources are outside the metric. The report measures
+the current Linux configuration, with four pressure sweeps per exchange.
+Use the other pressure widths and sanitizer presets for separate regressions.
