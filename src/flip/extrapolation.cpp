@@ -1,10 +1,10 @@
-#include "flip/simulation.hpp"
-
 #include <algorithm>
 #include <array>
 #include <bit>
 #include <bitset>
 #include <cstdint>
+
+#include "flip/simulation.hpp"
 
 namespace flip {
 namespace {
@@ -14,128 +14,137 @@ using RowMask = std::bitset<resolution + 1>;
 using CellRows = std::array<RowMask, resolution * resolution>;
 
 CellRows fluid_rows(const MacGrid &grid) {
-    CellRows rows;
-    for (int row = 0; row < resolution * resolution; ++row) {
-        const int width = grid.cells.nx;
-        const auto *cells = grid.cell_types.data() + row * width;
-        if constexpr (resolution < 64) {
-            std::uint64_t mask = 0;
-            for (int i = 0; i < width; ++i)
-                mask |= std::uint64_t(cells[i] == CellType::fluid) << i;
-            rows[row] = RowMask(mask);
-        } else {
-            for (int i = 0; i < width; ++i)
-                rows[row][i] = cells[i] == CellType::fluid;
-        }
+  CellRows rows;
+  for (int row = 0; row < resolution * resolution; ++row) {
+    const int width = grid.cells.nx;
+    const auto *cells = grid.cell_types.data() + row * width;
+    if constexpr (resolution < 64) {
+      std::uint64_t mask = 0;
+      for (int i = 0; i < width; ++i)
+        mask |= std::uint64_t(cells[i] == CellType::fluid) << i;
+      rows[row] = RowMask(mask);
+    } else {
+      for (int i = 0; i < width; ++i)
+        rows[row][i] = cells[i] == CellType::fluid;
     }
-    return rows;
+  }
+  return rows;
 }
 
 template <int axis>
 auto sample_offsets(const Field3D &field) {
-    const int row = field.lattice.nx, plane = row * field.lattice.ny;
-    const std::array strides{1, row, plane};
-    constexpr int first = (axis + 1) % 3, second = (axis + 2) % 3;
-    const int a = strides[first], b = strides[second];
-    return std::array{-1, 1, -row, row, -plane, plane, -a - b, -a + b, a - b, a + b};
+  const int row = field.lattice.nx, plane = row * field.lattice.ny;
+  const std::array strides{1, row, plane};
+  constexpr int first = (axis + 1) % 3, second = (axis + 2) % 3;
+  const int a = strides[first], b = strides[second];
+  return std::array{-1,    1,      -row,   row,   -plane,
+                    plane, -a - b, -a + b, a - b, a + b};
 }
 
 template <int axis, class Stencils>
-void build_stencils(const CellRows &cells, const Field3D &field, Stencils &stencils) {
-    // Pad rows with zeros in y and z so out-of-domain samples have no set bits.
-    constexpr int pitch = resolution + 3;
-    std::array<RowMask, pitch * pitch> rows{};
-    for (int k = 0; k < field.lattice.nz; ++k) {
-        for (int j = 0; j < field.lattice.ny; ++j) {
-            const int cell = k * resolution + j;
-            RowMask valid = j < resolution && k < resolution ? cells[cell] : RowMask{};
-            if constexpr (axis == 0) valid |= valid << 1;
-            if constexpr (axis == 1)
-                if (j > 0) valid |= cells[cell - 1];
-            if constexpr (axis == 2)
-                if (k > 0) valid |= cells[cell - resolution];
-            rows[(k + 1) * pitch + j + 1] = valid;
-        }
+void build_stencils(const CellRows &cells, const Field3D &field,
+                    Stencils &stencils) {
+  // Pad rows with zeros in y and z so out-of-domain samples have no set bits.
+  constexpr int pitch = resolution + 3;
+  std::array<RowMask, pitch * pitch> rows{};
+  for (int k = 0; k < field.lattice.nz; ++k) {
+    for (int j = 0; j < field.lattice.ny; ++j) {
+      const int cell = k * resolution + j;
+      RowMask valid =
+          j < resolution && k < resolution ? cells[cell] : RowMask{};
+      if constexpr (axis == 0) valid |= valid << 1;
+      if constexpr (axis == 1)
+        if (j > 0) valid |= cells[cell - 1];
+      if constexpr (axis == 2)
+        if (k > 0) valid |= cells[cell - resolution];
+      rows[(k + 1) * pitch + j + 1] = valid;
     }
+  }
 
-    const int width = field.lattice.nx - (axis == 0);
-    RowMask allowed;
-    for (int i = 0; i < width; ++i) allowed.set(i);
-    if constexpr (axis == 0) allowed.reset(0);
-    stencils.clear();
-    for (int k = (axis == 2); k < field.lattice.nz - (axis == 2); ++k) {
-        for (int j = (axis == 1); j < field.lattice.ny - (axis == 1); ++j) {
-            const auto *row = &rows[(k + 1) * pitch + j + 1];
-            const RowMask invalid = allowed & ~row[0];
-            if (invalid.none()) continue;
-            // Align every sample row with the target x coordinates.
-            const std::array axial{
-                row[0] << 1, row[0] >> 1, row[-1], row[1], row[-pitch], row[pitch]};
-            const RowMask axial_faces = invalid &
-                (axial[0] | axial[1] | axial[2] | axial[3] | axial[4] | axial[5]);
-            std::array<RowMask, 4> diagonal;
-            if constexpr (axis == 0)
-                diagonal = {row[-pitch - 1], row[pitch - 1], row[-pitch + 1], row[pitch + 1]};
-            if constexpr (axis == 1)
-                diagonal = {row[-pitch] << 1, row[-pitch] >> 1, row[pitch] << 1, row[pitch] >> 1};
-            if constexpr (axis == 2)
-                diagonal = {row[-1] << 1, row[1] << 1, row[-1] >> 1, row[1] >> 1};
-            // Diagonals in the face plane are only used when there are no axial samples.
-            const RowMask diagonal_faces = (invalid & ~axial_faces) &
-                (diagonal[0] | diagonal[1] | diagonal[2] | diagonal[3]);
-            const int base = (k * field.lattice.ny + j) * field.lattice.nx;
-            const RowMask faces = axial_faces | diagonal_faces;
-            const auto add_stencil = [&](int i) {
-                unsigned samples = 0;
-                for (unsigned sample = 0; sample < axial.size(); ++sample)
-                    samples |= unsigned(axial[sample][i]) << sample;
-                if (!samples)
-                    for (unsigned sample = 0; sample < diagonal.size(); ++sample)
-                        samples |= unsigned(diagonal[sample][i]) << (sample + axial.size());
-                stencils.push_back({base + i, samples});
-            };
-            if constexpr (resolution < 64) {
-                for (auto remaining = faces.to_ullong(); remaining; remaining &= remaining - 1)
-                    add_stencil(std::countr_zero(remaining));
-            } else if (faces.any()) {
-                for (int i = 0; i < width; ++i)
-                    if (faces[i]) add_stencil(i);
-            }
-        }
+  const int width = field.lattice.nx - (axis == 0);
+  RowMask allowed;
+  for (int i = 0; i < width; ++i) allowed.set(i);
+  if constexpr (axis == 0) allowed.reset(0);
+  stencils.clear();
+  for (int k = (axis == 2); k < field.lattice.nz - (axis == 2); ++k) {
+    for (int j = (axis == 1); j < field.lattice.ny - (axis == 1); ++j) {
+      const auto *row = &rows[(k + 1) * pitch + j + 1];
+      const RowMask invalid = allowed & ~row[0];
+      if (invalid.none()) continue;
+      // Align every sample row with the target x coordinates.
+      const std::array axial{row[0] << 1, row[0] >> 1, row[-1],
+                             row[1],      row[-pitch], row[pitch]};
+      const RowMask axial_faces = invalid & (axial[0] | axial[1] | axial[2] |
+                                             axial[3] | axial[4] | axial[5]);
+      std::array<RowMask, 4> diagonal;
+      if constexpr (axis == 0)
+        diagonal = {row[-pitch - 1], row[pitch - 1], row[-pitch + 1],
+                    row[pitch + 1]};
+      if constexpr (axis == 1)
+        diagonal = {row[-pitch] << 1, row[-pitch] >> 1, row[pitch] << 1,
+                    row[pitch] >> 1};
+      if constexpr (axis == 2)
+        diagonal = {row[-1] << 1, row[1] << 1, row[-1] >> 1, row[1] >> 1};
+      // Diagonals in the face plane are only used when there are no axial
+      // samples.
+      const RowMask diagonal_faces =
+          (invalid & ~axial_faces) &
+          (diagonal[0] | diagonal[1] | diagonal[2] | diagonal[3]);
+      const int base = (k * field.lattice.ny + j) * field.lattice.nx;
+      const RowMask faces = axial_faces | diagonal_faces;
+      const auto add_stencil = [&](int i) {
+        unsigned samples = 0;
+        for (unsigned sample = 0; sample < axial.size(); ++sample)
+          samples |= unsigned(axial[sample][i]) << sample;
+        if (!samples)
+          for (unsigned sample = 0; sample < diagonal.size(); ++sample)
+            samples |= unsigned(diagonal[sample][i]) << (sample + axial.size());
+        stencils.push_back({base + i, samples});
+      };
+      if constexpr (resolution < 64) {
+        for (auto remaining = faces.to_ullong(); remaining;
+             remaining &= remaining - 1)
+          add_stencil(std::countr_zero(remaining));
+      } else if (faces.any()) {
+        for (int i = 0; i < width; ++i)
+          if (faces[i]) add_stencil(i);
+      }
     }
+  }
 }
 
 template <int axis, class Stencils>
 void apply_stencils(Field3D &field, const Stencils &stencils) {
-    const auto offsets = sample_offsets<axis>(field);
-    float *values = field.values.data();
-    // Only invalid faces are written. Every sample remains read-only throughout this pass.
-    for (const auto [face, samples] : stencils) {
-        float sum = 0.0f;
-        for (unsigned remaining = samples; remaining; remaining &= remaining - 1) {
-            sum += values[face + offsets[std::countr_zero(remaining)]];
-        }
-        values[face] = sum / std::popcount(samples);
+  const auto offsets = sample_offsets<axis>(field);
+  float *values = field.values.data();
+  // Only invalid faces are written. Every sample remains read-only throughout
+  // this pass.
+  for (const auto [face, samples] : stencils) {
+    float sum = 0.0f;
+    for (unsigned remaining = samples; remaining; remaining &= remaining - 1) {
+      sum += values[face + offsets[std::countr_zero(remaining)]];
     }
+    values[face] = sum / std::popcount(samples);
+  }
 }
-} // namespace
+}  // namespace
 
 void MacGrid::extrapolate() {
-    prepare_extrapolation();
-    extrapolate_from_stencils();
+  prepare_extrapolation();
+  extrapolate_from_stencils();
 }
 
 void MacGrid::prepare_extrapolation() {
-    const auto cells = fluid_rows(*this);
-    build_stencils<0>(cells, velocity.u, extrapolation_stencils[0]);
-    build_stencils<1>(cells, velocity.v, extrapolation_stencils[1]);
-    build_stencils<2>(cells, velocity.w, extrapolation_stencils[2]);
+  const auto cells = fluid_rows(*this);
+  build_stencils<0>(cells, velocity.u, extrapolation_stencils[0]);
+  build_stencils<1>(cells, velocity.v, extrapolation_stencils[1]);
+  build_stencils<2>(cells, velocity.w, extrapolation_stencils[2]);
 }
 
 void MacGrid::extrapolate_from_stencils() {
-    apply_stencils<0>(velocity.u, extrapolation_stencils[0]);
-    apply_stencils<1>(velocity.v, extrapolation_stencils[1]);
-    apply_stencils<2>(velocity.w, extrapolation_stencils[2]);
+  apply_stencils<0>(velocity.u, extrapolation_stencils[0]);
+  apply_stencils<1>(velocity.v, extrapolation_stencils[1]);
+  apply_stencils<2>(velocity.w, extrapolation_stencils[2]);
 }
 
-} // namespace flip
+}  // namespace flip

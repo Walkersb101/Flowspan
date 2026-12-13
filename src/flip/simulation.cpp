@@ -1,20 +1,21 @@
 #include "flip/simulation.hpp"
 
+#include <omp.h>
+
 #include <algorithm>
 #include <cmath>
-#include <omp.h>
 #include <ranges>
 #include <stdexcept>
 #include <utility>
 
 namespace flip {
 void MacGrid::clear() {
-    for (auto *faces : {&velocity, &previous, &weight})
-        for (auto *field : {&faces->u, &faces->v, &faces->w})
-            std::ranges::fill(field->values, 0.0f);
-    std::ranges::fill(pressure.values, 0.0f);
-    std::ranges::fill(divergence.values, 0.0f);
-    std::ranges::fill(cell_types, CellType::air);
+  for (auto *faces : {&velocity, &previous, &weight})
+    for (auto *field : {&faces->u, &faces->v, &faces->w})
+      std::ranges::fill(field->values, 0.0f);
+  std::ranges::fill(pressure.values, 0.0f);
+  std::ranges::fill(divergence.values, 0.0f);
+  std::ranges::fill(cell_types, CellType::air);
 }
 
 Simulation::Simulation() { reset(); }
@@ -22,137 +23,143 @@ Simulation::Simulation() { reset(); }
 void Simulation::reset() { reset(initial); }
 
 void Simulation::reset(const Scenario &scenario) {
-    for (int axis = 0; axis < 3; ++axis) {
-        const float origin = scenario.origin[axis], length = scenario.size[axis];
-        if (!(origin >= 0 && length > 0 && origin + length <= 1) ||
-            !std::isfinite(scenario.velocity[axis]) || scenario.samples[axis] < 1 ||
-            scenario.samples[axis] > Scenario::max_samples)
-            throw std::invalid_argument("Invalid particle block");
-    }
-    initial = scenario;
-    particles.resize(initial.count());
-    const auto [nx, ny, nz] = initial.samples;
-    const auto position = [&](int axis, int index) {
-        return initial.origin[axis] + (index + 0.5f) / initial.samples[axis] * initial.size[axis];
-    };
-    int index = 0;
-    for (int k = 0; k < nz; ++k)
-        for (int j = 0; j < ny; ++j)
-            for (int i = 0; i < nx; ++i, ++index) {
-                particles.x[index] = position(0, i);
-                particles.y[index] = position(1, j);
-                particles.z[index] = position(2, k);
-            }
-    std::ranges::fill(particles.vx, initial.velocity[0]);
-    std::ranges::fill(particles.vy, initial.velocity[1]);
-    std::ranges::fill(particles.vz, initial.velocity[2]);
-    grid.clear();
-    timings = {};
+  for (int axis = 0; axis < 3; ++axis) {
+    const float origin = scenario.origin[axis], length = scenario.size[axis];
+    if (!(origin >= 0 && length > 0 && origin + length <= 1) ||
+        !std::isfinite(scenario.velocity[axis]) || scenario.samples[axis] < 1 ||
+        scenario.samples[axis] > Scenario::max_samples)
+      throw std::invalid_argument("Invalid particle block");
+  }
+  initial = scenario;
+  particles.resize(initial.count());
+  const auto [nx, ny, nz] = initial.samples;
+  const auto position = [&](int axis, int index) {
+    return initial.origin[axis] +
+           (index + 0.5f) / initial.samples[axis] * initial.size[axis];
+  };
+  int index = 0;
+  for (int k = 0; k < nz; ++k)
+    for (int j = 0; j < ny; ++j)
+      for (int i = 0; i < nx; ++i, ++index) {
+        particles.x[index] = position(0, i);
+        particles.y[index] = position(1, j);
+        particles.z[index] = position(2, k);
+      }
+  std::ranges::fill(particles.vx, initial.velocity[0]);
+  std::ranges::fill(particles.vy, initial.velocity[1]);
+  std::ranges::fill(particles.vz, initial.velocity[2]);
+  grid.clear();
+  timings = {};
 }
 
 void Simulation::step(float dt) {
-    if (!std::isfinite(dt) || dt <= 0.0f)
-        throw std::invalid_argument("Time step must be finite and positive");
-    if (!(flip_ratio >= 0 && flip_ratio <= 1))
-        throw std::invalid_argument("FLIP ratio must be between zero and one");
+  if (!std::isfinite(dt) || dt <= 0.0f)
+    throw std::invalid_argument("Time step must be finite and positive");
+  if (!(flip_ratio >= 0 && flip_ratio <= 1))
+    throw std::invalid_argument("FLIP ratio must be between zero and one");
 
-    double start = omp_get_wtime();
-    transfer_particles_to_grid(true);
-    grid.enforce_walls();
-    grid.extrapolate_from_stencils();
-    grid.previous.u.values = grid.velocity.u.values;
-    grid.previous.v.values = grid.velocity.v.values;
-    grid.previous.w.values = grid.velocity.w.values;
-    timings.particle_to_grid_ms = (omp_get_wtime() - start) * 1000;
+  double start = omp_get_wtime();
+  transfer_particles_to_grid(true);
+  grid.enforce_walls();
+  grid.extrapolate_from_stencils();
+  grid.previous.u.values = grid.velocity.u.values;
+  grid.previous.v.values = grid.velocity.v.values;
+  grid.previous.w.values = grid.velocity.w.values;
+  timings.particle_to_grid_ms = (omp_get_wtime() - start) * 1000;
 
-    start = omp_get_wtime();
-    apply_gravity(dt);
-    timings.gravity_ms = (omp_get_wtime() - start) * 1000;
+  start = omp_get_wtime();
+  apply_gravity(dt);
+  timings.gravity_ms = (omp_get_wtime() - start) * 1000;
 
-    start = omp_get_wtime();
-    grid.project(dt);
-    timings.projection_ms = (omp_get_wtime() - start) * 1000;
+  start = omp_get_wtime();
+  grid.project(dt);
+  timings.projection_ms = (omp_get_wtime() - start) * 1000;
 
-    start = omp_get_wtime();
-    grid.extrapolate_from_stencils();
-    transfer_grid_to_particles(flip_ratio);
-    timings.grid_to_particle_ms = (omp_get_wtime() - start) * 1000;
+  start = omp_get_wtime();
+  grid.extrapolate_from_stencils();
+  transfer_grid_to_particles(flip_ratio);
+  timings.grid_to_particle_ms = (omp_get_wtime() - start) * 1000;
 
-    start = omp_get_wtime();
-    advect_particles(dt);
-    timings.advection_ms = (omp_get_wtime() - start) * 1000;
-    start = omp_get_wtime();
-    collide_with_box();
-    timings.collisions_ms = (omp_get_wtime() - start) * 1000;
+  start = omp_get_wtime();
+  advect_particles(dt);
+  timings.advection_ms = (omp_get_wtime() - start) * 1000;
+  start = omp_get_wtime();
+  collide_with_box();
+  timings.collisions_ms = (omp_get_wtime() - start) * 1000;
 }
 
 Diagnostics Simulation::diagnostics() const {
-    particles.validate();
-    Diagnostics result;
-    double max_squared = 0;
+  particles.validate();
+  Diagnostics result;
+  double max_squared = 0;
 #pragma omp simd reduction(max : max_squared)
-    for (std::size_t i = 0; i < particles.size(); ++i) {
-        const double x = particles.vx[i], y = particles.vy[i], z = particles.vz[i];
-        max_squared = std::max(max_squared, x * x + y * y + z * z);
-    }
-    result.max_speed = std::sqrt(max_squared);
-    for (auto [i, j, k] : grid.pressure.cells()) {
-        if (grid.cell_types[grid.pressure.index(i, j, k)] != CellType::fluid) continue;
-        const float divergence = (grid.velocity.u(i + 1, j, k) - grid.velocity.u(i, j, k) + grid.velocity.v(i, j + 1, k) -
-                                  grid.velocity.v(i, j, k) + grid.velocity.w(i, j, k + 1) - grid.velocity.w(i, j, k)) /
-                                 MacGrid::spacing;
-        result.max_abs_divergence = std::max(result.max_abs_divergence, std::abs(divergence));
-    }
-    return result;
+  for (std::size_t i = 0; i < particles.size(); ++i) {
+    const double x = particles.vx[i], y = particles.vy[i], z = particles.vz[i];
+    max_squared = std::max(max_squared, x * x + y * y + z * z);
+  }
+  result.max_speed = std::sqrt(max_squared);
+  for (auto [i, j, k] : grid.pressure.cells()) {
+    if (grid.cell_types[grid.pressure.index(i, j, k)] != CellType::fluid)
+      continue;
+    const float divergence =
+        (grid.velocity.u(i + 1, j, k) - grid.velocity.u(i, j, k) +
+         grid.velocity.v(i, j + 1, k) - grid.velocity.v(i, j, k) +
+         grid.velocity.w(i, j, k + 1) - grid.velocity.w(i, j, k)) /
+        MacGrid::spacing;
+    result.max_abs_divergence =
+        std::max(result.max_abs_divergence, std::abs(divergence));
+  }
+  return result;
 }
 
 void Simulation::apply_gravity(float dt) {
-    // Update each interior vertical face once, even when both cells contain fluid.
-    const auto &cells = grid.cells;
+  // Update each interior vertical face once, even when both cells contain
+  // fluid.
+  const auto &cells = grid.cells;
 #pragma omp parallel for
-    for (int k = 0; k < cells.nz; ++k)
-        for (int j = 1; j < cells.ny; ++j)
-            for (int i = 0; i < cells.nx; ++i) {
-                const auto cell = grid.pressure.index(i, j, k);
-                if (grid.cell_types[cell] == CellType::fluid ||
-                    grid.cell_types[cell - cells.nx] == CellType::fluid)
-                    grid.velocity.v(i, j, k) -= 9.81f * dt;
-            }
+  for (int k = 0; k < cells.nz; ++k)
+    for (int j = 1; j < cells.ny; ++j)
+      for (int i = 0; i < cells.nx; ++i) {
+        const auto cell = grid.pressure.index(i, j, k);
+        if (grid.cell_types[cell] == CellType::fluid ||
+            grid.cell_types[cell - cells.nx] == CellType::fluid)
+          grid.velocity.v(i, j, k) -= 9.81f * dt;
+      }
 }
 
 void Simulation::advect_particles(float dt) {
-    const auto count = particles.size();
+  const auto count = particles.size();
 #pragma omp parallel if (count >= 16384)
-    {
-        for (auto [positions, velocities] :
-             {std::pair{particles.x.data(), particles.vx.data()},
-              std::pair{particles.y.data(), particles.vy.data()},
-              std::pair{particles.z.data(), particles.vz.data()}}) {
+  {
+    for (auto [positions, velocities] :
+         {std::pair{particles.x.data(), particles.vx.data()},
+          std::pair{particles.y.data(), particles.vy.data()},
+          std::pair{particles.z.data(), particles.vz.data()}}) {
 #pragma omp for simd nowait
-            for (std::size_t i = 0; i < count; ++i)
-                positions[i] += velocities[i] * dt;
-        }
+      for (std::size_t i = 0; i < count; ++i)
+        positions[i] += velocities[i] * dt;
     }
+  }
 }
 
 void Simulation::collide_with_box() {
-    constexpr float low = 0.01f, high = 0.99f, bounce = 0.35f;
-    const auto collide = [](float &position, float &velocity) {
-        if (position < low) {
-            position = low;
-            velocity = std::abs(velocity) * bounce;
-        } else if (position > high) {
-            position = high;
-            velocity = -std::abs(velocity) * bounce;
-        }
-    };
-    const auto count = particles.size();
-#pragma omp parallel for simd if (count >= 16384)
-    for (std::size_t i = 0; i < count; ++i) {
-        collide(particles.x[i], particles.vx[i]);
-        collide(particles.y[i], particles.vy[i]);
-        collide(particles.z[i], particles.vz[i]);
+  constexpr float low = 0.01f, high = 0.99f, bounce = 0.35f;
+  const auto collide = [](float &position, float &velocity) {
+    if (position < low) {
+      position = low;
+      velocity = std::abs(velocity) * bounce;
+    } else if (position > high) {
+      position = high;
+      velocity = -std::abs(velocity) * bounce;
     }
+  };
+  const auto count = particles.size();
+#pragma omp parallel for simd if (count >= 16384)
+  for (std::size_t i = 0; i < count; ++i) {
+    collide(particles.x[i], particles.vx[i]);
+    collide(particles.y[i], particles.vy[i]);
+    collide(particles.z[i], particles.vz[i]);
+  }
 }
 
-} // namespace flip
+}  // namespace flip

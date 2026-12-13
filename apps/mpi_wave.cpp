@@ -1,8 +1,4 @@
-#include "mpi/exchange.hpp"
-
-#include "flip/pressure_batch.hpp"
-#include "flip/split.hpp"
-#include "flip/wave.hpp"
+#include <sys/resource.h>
 
 #include <algorithm>
 #include <array>
@@ -16,8 +12,12 @@
 #include <span>
 #include <stdexcept>
 #include <string_view>
-#include <sys/resource.h>
 #include <vector>
+
+#include "flip/pressure_batch.hpp"
+#include "flip/split.hpp"
+#include "flip/wave.hpp"
+#include "mpi/exchange.hpp"
 
 namespace {
 
@@ -27,272 +27,304 @@ using sim::mpi::MpiExchange;
 const MPI_Comm world = MPI_COMM_WORLD;
 
 std::size_t bounded_capacity(sim::sync::Stage stage) {
-    // Each StepExchange packet starts with four uint64_t fields.
-    constexpr std::size_t split_header_bytes = 4 * sizeof(std::uint64_t);
-    constexpr std::size_t n = flip::MacGrid::resolution;
-    switch (stage) {
+  // Each StepExchange packet starts with four uint64_t fields.
+  constexpr std::size_t split_header_bytes = 4 * sizeof(std::uint64_t);
+  constexpr std::size_t n = flip::MacGrid::resolution;
+  switch (stage) {
     case sim::sync::Stage::pressure:
-        return split_header_bytes + 2 * flip::pressure_batch * n * n * (sizeof(float) + 1);
+      return split_header_bytes +
+             2 * flip::pressure_batch * n * n * (sizeof(float) + 1);
     case sim::sync::Stage::convergence:
-        return split_header_bytes + std::max(2 * sizeof(float), sizeof(std::uint32_t));
+      return split_header_bytes +
+             std::max(2 * sizeof(float), sizeof(std::uint32_t));
     case sim::sync::Stage::diagnostics:
-        return split_header_bytes + 7 * sizeof(double);
+      return split_header_bytes + 7 * sizeof(double);
     default:
-        return 0;
-    }
+      return 0;
+  }
 }
 
 using flip::wave::Case;
 struct Scenario {
-    Case id;
-    std::string_view name;
+  Case id;
+  std::string_view name;
 };
-constexpr std::array scenarios{Scenario{Case::left, "left"}, Scenario{Case::right, "right"},
+constexpr std::array scenarios{Scenario{Case::left, "left"},
+                               Scenario{Case::right, "right"},
                                Scenario{Case::rest, "rest"}};
 
 struct Options {
-    int scenario = -1;
-    int steps = flip::wave::steps;
-    int verify = 0;
+  int scenario = -1;
+  int steps = flip::wave::steps;
+  int verify = 0;
 };
 
 Options parse(int argc, char **argv) {
-    Options options;
-    if (argc > 1 && std::string_view(argv[argc - 1]) == "--verify") {
-        options.verify = 1;
-        --argc;
-    }
-    if (argc > 3) throw std::invalid_argument("too many arguments");
-    if (argc >= 2 && std::string_view(argv[1]) != "all") {
-        const auto entry = std::ranges::find(scenarios, std::string_view(argv[1]), &Scenario::name);
-        if (entry == scenarios.end()) throw std::invalid_argument("unknown wave case");
-        options.scenario = static_cast<int>(entry - scenarios.begin());
-    }
-    if (argc == 3) {
-        const std::string_view count = argv[2];
-        const auto end = count.data() + count.size();
-        const auto result = std::from_chars(count.data(), end, options.steps);
-        if (result.ec != std::errc{} || result.ptr != end || options.steps < 1)
-            throw std::invalid_argument("step_count must be a positive integer");
-    }
-    return options;
+  Options options;
+  if (argc > 1 && std::string_view(argv[argc - 1]) == "--verify") {
+    options.verify = 1;
+    --argc;
+  }
+  if (argc > 3) throw std::invalid_argument("too many arguments");
+  if (argc >= 2 && std::string_view(argv[1]) != "all") {
+    const auto entry = std::ranges::find(scenarios, std::string_view(argv[1]),
+                                         &Scenario::name);
+    if (entry == scenarios.end())
+      throw std::invalid_argument("unknown wave case");
+    options.scenario = static_cast<int>(entry - scenarios.begin());
+  }
+  if (argc == 3) {
+    const std::string_view count = argv[2];
+    const auto end = count.data() + count.size();
+    const auto result = std::from_chars(count.data(), end, options.steps);
+    if (result.ec != std::errc{} || result.ptr != end || options.steps < 1)
+      throw std::invalid_argument("step_count must be a positive integer");
+  }
+  return options;
 }
 
-template<typename T>
+template <typename T>
 bool same_bits(std::span<const T> a, std::span<const T> b) {
-    return std::ranges::equal(std::as_bytes(a), std::as_bytes(b));
+  return std::ranges::equal(std::as_bytes(a), std::as_bytes(b));
 }
 
 struct Diagnostics {
-    int pressure_exchanges;
-    double flux_mismatch;
-    double max_divergence;
-    double volume_flux;
-    double pressure_impulse;
-    std::array<double, 3> advected_momentum;
+  int pressure_exchanges;
+  double flux_mismatch;
+  double max_divergence;
+  double volume_flux;
+  double pressure_impulse;
+  std::array<double, 3> advected_momentum;
 };
 
 Diagnostics diagnostics(const flip::LocalDomain &domain) {
-    return {domain.pressure_exchanges(), domain.flux_mismatch(), domain.max_divergence(),
-            domain.volume_flux(), domain.pressure_impulse(), domain.advected_momentum()};
+  return {domain.pressure_exchanges(), domain.flux_mismatch(),
+          domain.max_divergence(),     domain.volume_flux(),
+          domain.pressure_impulse(),   domain.advected_momentum()};
 }
 
-std::string_view difference(const Diagnostics &local, const Diagnostics &reference) {
-    if (local.pressure_exchanges != reference.pressure_exchanges) return "pressure exchange count";
-    const auto same_diagnostic = [](const double &x, const double &y) {
-        return std::isfinite(x) && same_bits(std::span(&x, 1), std::span(&y, 1));
-    };
-    if (!same_diagnostic(local.flux_mismatch, reference.flux_mismatch)) return "seam flux mismatch";
-    if (!same_diagnostic(local.max_divergence, reference.max_divergence)) return "max divergence";
-    if (!same_diagnostic(local.volume_flux, reference.volume_flux)) return "volume flux";
-    if (!same_diagnostic(local.pressure_impulse, reference.pressure_impulse)) return "pressure impulse";
-    if (!std::ranges::equal(local.advected_momentum, reference.advected_momentum, same_diagnostic))
-        return "advected momentum";
-    return {};
+std::string_view difference(const Diagnostics &local,
+                            const Diagnostics &reference) {
+  if (local.pressure_exchanges != reference.pressure_exchanges)
+    return "pressure exchange count";
+  const auto same_diagnostic = [](const double &x, const double &y) {
+    return std::isfinite(x) && same_bits(std::span(&x, 1), std::span(&y, 1));
+  };
+  if (!same_diagnostic(local.flux_mismatch, reference.flux_mismatch))
+    return "seam flux mismatch";
+  if (!same_diagnostic(local.max_divergence, reference.max_divergence))
+    return "max divergence";
+  if (!same_diagnostic(local.volume_flux, reference.volume_flux))
+    return "volume flux";
+  if (!same_diagnostic(local.pressure_impulse, reference.pressure_impulse))
+    return "pressure impulse";
+  if (!std::ranges::equal(local.advected_momentum, reference.advected_momentum,
+                          same_diagnostic))
+    return "advected momentum";
+  return {};
 }
 
-std::string_view difference(const flip::LocalDomain &local, const flip::LocalDomain &reference) {
-    const auto &a = local.particles();
-    const auto &b = reference.particles();
-    if (local.ids() != reference.ids() || local.ids().size() != a.size()) return "particle IDs";
-    if (!same_bits(std::span(a.x), std::span(b.x)) ||
-        !same_bits(std::span(a.y), std::span(b.y)) ||
-        !same_bits(std::span(a.z), std::span(b.z))) return "particle positions";
-    if (!same_bits(std::span(a.vx), std::span(b.vx)) ||
-        !same_bits(std::span(a.vy), std::span(b.vy)) ||
-        !same_bits(std::span(a.vz), std::span(b.vz))) return "particle velocities";
-    return difference(diagnostics(local), diagnostics(reference));
+std::string_view difference(const flip::LocalDomain &local,
+                            const flip::LocalDomain &reference) {
+  const auto &a = local.particles();
+  const auto &b = reference.particles();
+  if (local.ids() != reference.ids() || local.ids().size() != a.size())
+    return "particle IDs";
+  if (!same_bits(std::span(a.x), std::span(b.x)) ||
+      !same_bits(std::span(a.y), std::span(b.y)) ||
+      !same_bits(std::span(a.z), std::span(b.z)))
+    return "particle positions";
+  if (!same_bits(std::span(a.vx), std::span(b.vx)) ||
+      !same_bits(std::span(a.vy), std::span(b.vy)) ||
+      !same_bits(std::span(a.vz), std::span(b.vz)))
+    return "particle velocities";
+  return difference(diagnostics(local), diagnostics(reference));
 }
 
-bool verify_step(const flip::LocalDomain &local, const flip::SplitSimulation &reference,
-                 std::vector<unsigned char> &seen,
-                 Scenario scenario, int rank, std::uint64_t step) {
-    auto mismatch = difference(local, reference.domain(rank == 0));
-    // Once both local comparisons pass, the reference's combined ID set is
-    // also the distributed ID set. Check its conservation independently.
-    if (rank == 0 && mismatch.empty()) {
-        std::ranges::fill(seen, 0);
-        for (bool left : {true, false}) {
-            for (auto id : reference.domain(left).ids()) {
-                if (id >= seen.size() || seen[id]) {
-                    mismatch = "invalid or duplicate particle ID";
-                    break;
-                }
-                seen[id] = 1;
-            }
+bool verify_step(const flip::LocalDomain &local,
+                 const flip::SplitSimulation &reference,
+                 std::vector<unsigned char> &seen, Scenario scenario, int rank,
+                 std::uint64_t step) {
+  auto mismatch = difference(local, reference.domain(rank == 0));
+  // Once both local comparisons pass, the reference's combined ID set is
+  // also the distributed ID set. Check its conservation independently.
+  if (rank == 0 && mismatch.empty()) {
+    std::ranges::fill(seen, 0);
+    for (bool left : {true, false}) {
+      for (auto id : reference.domain(left).ids()) {
+        if (id >= seen.size() || seen[id]) {
+          mismatch = "invalid or duplicate particle ID";
+          break;
         }
-        if (std::ranges::find(seen, 0) != seen.end()) mismatch = "missing particle ID";
+        seen[id] = 1;
+      }
     }
-    if (!mismatch.empty())
-        std::cerr << scenario.name << " step " << step << " rank " << rank
-                  << " differs in " << mismatch << '\n';
-    const int failed = !mismatch.empty();
-    int any_failed = 0;
-    check_mpi(MPI_Allreduce(&failed, &any_failed, 1, MPI_INT, MPI_MAX, world));
-    return any_failed == 0;
+    if (std::ranges::find(seen, 0) != seen.end())
+      mismatch = "missing particle ID";
+  }
+  if (!mismatch.empty())
+    std::cerr << scenario.name << " step " << step << " rank " << rank
+              << " differs in " << mismatch << '\n';
+  const int failed = !mismatch.empty();
+  int any_failed = 0;
+  check_mpi(MPI_Allreduce(&failed, &any_failed, 1, MPI_INT, MPI_MAX, world));
+  return any_failed == 0;
 }
 
 long peak_rss_kib() {
-    rusage usage{};
-    if (getrusage(RUSAGE_SELF, &usage) != 0) throw std::runtime_error("getrusage failed");
+  rusage usage{};
+  if (getrusage(RUSAGE_SELF, &usage) != 0)
+    throw std::runtime_error("getrusage failed");
 #ifdef __APPLE__
-    return usage.ru_maxrss / 1024;
+  return usage.ru_maxrss / 1024;
 #else
-    return usage.ru_maxrss;
+  return usage.ru_maxrss;
 #endif
 }
 
 bool run(Scenario scenario, const Options &options, int rank) {
-    flip::LocalDomain local(rank == 0);
-    std::optional<flip::SplitSimulation> reference;
-    std::vector<unsigned char> seen;
-    std::size_t marker_count = 0;
-    {
-        const auto initial = flip::wave::initial_particles(scenario.id);
-        marker_count = initial.size();
-        local.reset(initial);
-        if (options.verify) {
-            reference.emplace();
-            reference->reset(initial);
-            if (rank == 0) seen.resize(marker_count);
-        }
+  flip::LocalDomain local(rank == 0);
+  std::optional<flip::SplitSimulation> reference;
+  std::vector<unsigned char> seen;
+  std::size_t marker_count = 0;
+  {
+    const auto initial = flip::wave::initial_particles(scenario.id);
+    marker_count = initial.size();
+    local.reset(initial);
+    if (options.verify) {
+      reference.emplace();
+      reference->reset(initial);
+      if (rank == 0) seen.resize(marker_count);
     }
-    if (reference && !verify_step(local, *reference, seen, scenario, rank, 0))
+  }
+  if (reference && !verify_step(local, *reference, seen, scenario, rank, 0))
+    return false;
+
+  MpiExchange exchange(world, 1 - rank, bounded_capacity);
+  std::uint64_t pressure_exchanges = 0;
+  double step_seconds = 0;
+  check_mpi(MPI_Barrier(world));
+  const double run_start = MPI_Wtime();
+  for (std::uint64_t step = 1;
+       step <= static_cast<std::uint64_t>(options.steps); ++step) {
+    exchange.begin_step(step);
+    const double step_start = MPI_Wtime();
+    local.step(flip::wave::dt, exchange);
+    exchange.finish_step();
+    step_seconds += MPI_Wtime() - step_start;
+    pressure_exchanges += local.pressure_exchanges();
+
+    if (reference) {
+      reference->step(flip::wave::dt);
+      if (!verify_step(local, *reference, seen, scenario, rank, step))
         return false;
-
-    MpiExchange exchange(world, 1 - rank, bounded_capacity);
-    std::uint64_t pressure_exchanges = 0;
-    double step_seconds = 0;
-    check_mpi(MPI_Barrier(world));
-    const double run_start = MPI_Wtime();
-    for (std::uint64_t step = 1; step <= static_cast<std::uint64_t>(options.steps); ++step) {
-        exchange.begin_step(step);
-        const double step_start = MPI_Wtime();
-        local.step(flip::wave::dt, exchange);
-        exchange.finish_step();
-        step_seconds += MPI_Wtime() - step_start;
-        pressure_exchanges += local.pressure_exchanges();
-
-        if (reference) {
-            reference->step(flip::wave::dt);
-            if (!verify_step(local, *reference, seen, scenario, rank, step))
-                return false;
-        }
     }
-    const double run_seconds = MPI_Wtime() - run_start;
+  }
+  const double run_seconds = MPI_Wtime() - run_start;
 
-    const auto &traffic = exchange.traffic;
-    // Payload bytes include StepExchange headers. Header bytes count only
-    // the separate transport headers, including end-of-step validation.
-    const std::array<std::uint64_t, 7> totals{traffic.exchanges, pressure_exchanges, traffic.payload_sent,
-                            traffic.payload_received, traffic.header_bytes,
-                            static_cast<std::uint64_t>(peak_rss_kib()), traffic.sendrecv_calls};
-    const std::array seconds{traffic.wait_seconds, step_seconds, run_seconds};
-    std::array<decltype(totals)::value_type, 2 * totals.size()> rank_totals{};
-    std::array<double, 2 * seconds.size()> rank_seconds{};
-    check_mpi(MPI_Gather(totals.data(), totals.size(), MPI_UINT64_T,
-                         rank_totals.data(), totals.size(), MPI_UINT64_T, 0, world));
-    check_mpi(MPI_Gather(seconds.data(), seconds.size(), MPI_DOUBLE,
-                         rank_seconds.data(), seconds.size(), MPI_DOUBLE, 0, world));
-    if (rank == 0) {
-        std::cout << std::setprecision(8) << scenario.name << ' ' << marker_count << " markers, "
-                  << options.steps << " steps, dt " << flip::wave::dt << " s\n"
-                  << "  wall_seconds " << std::max(rank_seconds[2], rank_seconds[5]);
-        if (reference) std::cout << " (includes verification)";
-        std::cout << '\n';
-        for (int i = 0; i < 2; ++i) {
-            const auto *counts = rank_totals.data() + i * totals.size();
-            const auto *times = rank_seconds.data() + i * seconds.size();
-            std::cout << "  rank " << i << " exchanges " << counts[0]
-                      << " pressure_exchanges " << counts[1]
-                      << " payload_bytes_sent " << counts[2]
-                      << " payload_bytes_received " << counts[3]
-                      << " header_bytes_each_direction " << counts[4]
-                      << " sendrecv_calls " << counts[6]
-                      << " sendrecv_seconds " << times[0]
-                      << " step_seconds " << times[1]
-                      << " peak_rss_kib " << counts[5] << '\n';
-        }
-        std::cout << "  pressure_batch " << flip::pressure_batch << '\n';
-        if (reference) std::cout << "  verification PASS\n";
+  const auto &traffic = exchange.traffic;
+  // Payload bytes include StepExchange headers. Header bytes count only
+  // the separate transport headers, including end-of-step validation.
+  const std::array<std::uint64_t, 7> totals{
+      traffic.exchanges,     pressure_exchanges,
+      traffic.payload_sent,  traffic.payload_received,
+      traffic.header_bytes,  static_cast<std::uint64_t>(peak_rss_kib()),
+      traffic.sendrecv_calls};
+  const std::array seconds{traffic.wait_seconds, step_seconds, run_seconds};
+  std::array<decltype(totals)::value_type, 2 * totals.size()> rank_totals{};
+  std::array<double, 2 * seconds.size()> rank_seconds{};
+  check_mpi(MPI_Gather(totals.data(), totals.size(), MPI_UINT64_T,
+                       rank_totals.data(), totals.size(), MPI_UINT64_T, 0,
+                       world));
+  check_mpi(MPI_Gather(seconds.data(), seconds.size(), MPI_DOUBLE,
+                       rank_seconds.data(), seconds.size(), MPI_DOUBLE, 0,
+                       world));
+  if (rank == 0) {
+    std::cout << std::setprecision(8) << scenario.name << ' ' << marker_count
+              << " markers, " << options.steps << " steps, dt "
+              << flip::wave::dt << " s\n"
+              << "  wall_seconds "
+              << std::max(rank_seconds[2], rank_seconds[5]);
+    if (reference) std::cout << " (includes verification)";
+    std::cout << '\n';
+    for (int i = 0; i < 2; ++i) {
+      const auto *counts = rank_totals.data() + i * totals.size();
+      const auto *times = rank_seconds.data() + i * seconds.size();
+      std::cout << "  rank " << i << " exchanges " << counts[0]
+                << " pressure_exchanges " << counts[1] << " payload_bytes_sent "
+                << counts[2] << " payload_bytes_received " << counts[3]
+                << " header_bytes_each_direction " << counts[4]
+                << " sendrecv_calls " << counts[6] << " sendrecv_seconds "
+                << times[0] << " step_seconds " << times[1] << " peak_rss_kib "
+                << counts[5] << '\n';
     }
-    return true;
+    std::cout << "  pressure_batch " << flip::pressure_batch << '\n';
+    if (reference) std::cout << "  verification PASS\n";
+  }
+  return true;
 }
 
 int drive(int argc, char **argv, int rank) {
-    int size = 0;
-    check_mpi(MPI_Comm_size(world, &size));
-    if (size != 2) {
-        if (rank == 0) std::cerr << "flip_mpi_wave requires exactly two MPI ranks\n";
-        return 2;
-    }
+  int size = 0;
+  check_mpi(MPI_Comm_size(world, &size));
+  if (size != 2) {
+    if (rank == 0)
+      std::cerr << "flip_mpi_wave requires exactly two MPI ranks\n";
+    return 2;
+  }
 
-    // Check the compiled protocol width before any rank enters the solver.
-    const int batch = flip::pressure_batch;
-    std::array<int, 2> batches{};
-    check_mpi(MPI_Allgather(&batch, 1, MPI_INT, batches.data(), 1, MPI_INT, world));
-    if (batches[0] != batches[1])
-        throw std::runtime_error("MPI peers use incompatible pressure batch sizes");
+  // Check the compiled protocol width before any rank enters the solver.
+  const int batch = flip::pressure_batch;
+  std::array<int, 2> batches{};
+  check_mpi(
+      MPI_Allgather(&batch, 1, MPI_INT, batches.data(), 1, MPI_INT, world));
+  if (batches[0] != batches[1])
+    throw std::runtime_error("MPI peers use incompatible pressure batch sizes");
 
-    std::array<int, 3> args{};
-    if (rank == 0) {
-        try {
-            const auto options = parse(argc, argv);
-            args = {options.scenario, options.steps, options.verify};
-        } catch (const std::invalid_argument &error) {
-            std::cerr << error.what() << "\nusage: flip_mpi_wave [all|left|right|rest] [step_count] [--verify]\n";
-        }
+  std::array<int, 3> args{};
+  if (rank == 0) {
+    try {
+      const auto options = parse(argc, argv);
+      args = {options.scenario, options.steps, options.verify};
+    } catch (const std::invalid_argument &error) {
+      std::cerr << error.what()
+                << "\nusage: flip_mpi_wave [all|left|right|rest] [step_count] "
+                   "[--verify]\n";
     }
-    check_mpi(MPI_Bcast(args.data(), args.size(), MPI_INT, 0, world));
-    if (args[1] == 0) return 2;
-    const Options options{args[0], args[1], args[2]};
-    for (std::size_t i = 0; i < scenarios.size(); ++i) {
-        if (options.scenario >= 0 && static_cast<std::size_t>(options.scenario) != i) continue;
-        if (!run(scenarios[i], options, rank)) return 1;
-    }
-    return 0;
+  }
+  check_mpi(MPI_Bcast(args.data(), args.size(), MPI_INT, 0, world));
+  if (args[1] == 0) return 2;
+  const Options options{args[0], args[1], args[2]};
+  for (std::size_t i = 0; i < scenarios.size(); ++i) {
+    if (options.scenario >= 0 &&
+        static_cast<std::size_t>(options.scenario) != i)
+      continue;
+    if (!run(scenarios[i], options, rank)) return 1;
+  }
+  return 0;
 }
 
-} // namespace
+}  // namespace
 
 int main(int argc, char **argv) {
-    int provided = MPI_THREAD_SINGLE;
-    if (MPI_Init_thread(&argc, &argv, MPI_THREAD_FUNNELED, &provided) != MPI_SUCCESS)
-        return 2;
-    int rank = -1;
-    try {
-        check_mpi(MPI_Comm_rank(world, &rank));
-        check_mpi(MPI_Comm_set_errhandler(world, MPI_ERRORS_RETURN));
-        if (provided < MPI_THREAD_FUNNELED)
-            throw std::runtime_error("MPI_THREAD_FUNNELED is required");
-        const int result = drive(argc, argv, rank);
-        return MPI_Finalize() == MPI_SUCCESS ? result : 2;
-    } catch (const std::exception &error) {
-        std::cerr << "flip_mpi_wave rank " << rank << ": " << error.what() << '\n';
-    } catch (...) {
-        std::cerr << "flip_mpi_wave rank " << rank << ": unknown failure\n";
-    }
-    // A peer may already be blocked in Sendrecv when an exception occurs.
-    MPI_Abort(world, 2);
+  int provided = MPI_THREAD_SINGLE;
+  if (MPI_Init_thread(&argc, &argv, MPI_THREAD_FUNNELED, &provided) !=
+      MPI_SUCCESS)
     return 2;
+  int rank = -1;
+  try {
+    check_mpi(MPI_Comm_rank(world, &rank));
+    check_mpi(MPI_Comm_set_errhandler(world, MPI_ERRORS_RETURN));
+    if (provided < MPI_THREAD_FUNNELED)
+      throw std::runtime_error("MPI_THREAD_FUNNELED is required");
+    const int result = drive(argc, argv, rank);
+    return MPI_Finalize() == MPI_SUCCESS ? result : 2;
+  } catch (const std::exception &error) {
+    std::cerr << "flip_mpi_wave rank " << rank << ": " << error.what() << '\n';
+  } catch (...) {
+    std::cerr << "flip_mpi_wave rank " << rank << ": unknown failure\n";
+  }
+  // A peer may already be blocked in Sendrecv when an exception occurs.
+  MPI_Abort(world, 2);
+  return 2;
 }

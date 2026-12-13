@@ -12,4 +12,4 @@ constexpr float h = MacGrid::spacing;
 constexpr float seam_x = half * h;
 static_assert(n % 2 == 0 && halo < half);
 
-} // namespace flip::split_detail
+}  // namespace flip::split_detail

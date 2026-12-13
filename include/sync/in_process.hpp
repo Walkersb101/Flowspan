@@ -1,8 +1,8 @@
 #pragma once
 
-#include "sync/exchange.hpp"
-
 #include <functional>
+
+#include "sync/exchange.hpp"
 
 namespace sim::sync {
 
@@ -10,4 +10,4 @@ namespace sim::sync {
 void run_in_process(const std::function<void(Exchange &)> &left_endpoint,
                     const std::function<void(Exchange &)> &right_endpoint);
 
-} // namespace sim::sync
+}  // namespace sim::sync

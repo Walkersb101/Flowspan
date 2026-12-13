@@ -7,4 +7,4 @@ namespace flip {
 using sim::sync::Exchange;
 using sim::sync::Stage;
 
-} // namespace flip
+}  // namespace flip

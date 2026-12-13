@@ -1,5 +1,1 @@
-BasedOnStyle: LLVM
-IndentWidth: 4
-ColumnLimit: 100
-AccessModifierOffset: -4
-AllowShortIfStatementsOnASingleLine: WithoutElse
+BasedOnStyle: Google
