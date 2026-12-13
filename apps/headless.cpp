@@ -15,10 +15,9 @@ int main() {
     simulation.step(static_cast<float>(local_dt));
     return true;
   });
-  const auto elapsed = std::chrono::duration<double, std::milli>(
-                           std::chrono::steady_clock::now() - start)
-                           .count();
+  const auto end = std::chrono::steady_clock::now();
+  const std::chrono::duration<double, std::milli> elapsed = end - start;
   std::cout << simulation.particles.size() << " particles, " << steps
             << " steps, " << omp_get_max_threads() << " max threads, "
-            << elapsed / steps << " ms/step\n";
+            << elapsed.count() / steps << " ms/step\n";
 }
