@@ -204,3 +204,39 @@ TEST_CASE("A rejected FLIP and piston window replays from the accepted boundary"
     }
     omp_set_num_threads(original_threads);
 }
+
+TEST_CASE("Time windows reject invalid clocks and excessive step counts", "[sync]") {
+    auto accept = [](double) { return true; };
+    CHECK_THROWS_AS(sim::advance_window({-1}, 1, accept), std::invalid_argument);
+    CHECK_THROWS_AS(sim::advance_window({1}, 0, accept), std::invalid_argument);
+    CHECK_THROWS_AS(sim::advance_window({1}, 1e-30, accept), std::length_error);
+    CHECK(sim::advance_window({0}, 1, [](double) { return false; }));
+    CHECK_FALSE(sim::advance_window({1}, 1, [](double) { return false; }));
+
+    int a = 1, b = 2;
+    auto ok = [](auto &&...) { return true; };
+    CHECK_THROWS_AS(sim::advance_coupled_window({1}, a, a, ok, ok, ok), std::invalid_argument);
+    CHECK_THROWS_AS(sim::advance_coupled_window({0}, a, b, ok, ok, ok), std::invalid_argument);
+    using Windows = sim::CoupledWindows<int, int, int>;
+    CHECK_THROWS_AS(Windows({a, b, 0, -1}), std::invalid_argument);
+    Windows windows({a, b, 0, 1e20});
+    CHECK_THROWS_AS(windows.advance({1}, ok, ok, ok, ok), std::invalid_argument);
+}
+
+TEST_CASE("A rejected exchange discards both trial states before advancing", "[sync]") {
+    sim::CoupledWindows<int, int, int> windows({1, 2, 3, 0});
+    auto reject = [](sim::TimeWindow, double, int &a, int &b, int &history) {
+        a = b = history = 99;
+        return false;
+    };
+    auto never = [](auto &&...) {
+        FAIL("A rejected exchange must stop the window");
+        return true;
+    };
+    CHECK_FALSE(windows.advance({0.25}, reject, never, never, never));
+    const auto &state = windows.accepted();
+    CHECK(state.first == 1);
+    CHECK(state.second == 2);
+    CHECK(state.exchange_history == 3);
+    CHECK(state.time_seconds == 0);
+}

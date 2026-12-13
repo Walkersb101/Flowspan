@@ -18,6 +18,13 @@ struct Rendezvous {
     std::condition_variable ready;
     std::array<std::optional<Message>, 2> mailbox;
     std::exception_ptr failure;
+    bool endpoint_finished = false;
+
+    void finish() {
+        const std::lock_guard lock(mutex);
+        endpoint_finished = true;
+        ready.notify_all();
+    }
 
     void cancel(std::exception_ptr error) {
         const std::lock_guard lock(mutex);
@@ -35,12 +42,14 @@ public:
         std::unique_lock lock(link.mutex);
         auto &send = link.mailbox[side];
         auto &receive = link.mailbox[1 - side];
-        link.ready.wait(lock, [&] { return link.failure || !send; });
+        link.ready.wait(lock, [&] { return link.failure || link.endpoint_finished || !send; });
         if (link.failure) std::rethrow_exception(link.failure);
         send.emplace(Rendezvous::Message{stage, {outgoing.begin(), outgoing.end()}});
         link.ready.notify_all();
-        link.ready.wait(lock, [&] { return link.failure || receive.has_value(); });
+        link.ready.wait(lock, [&] { return link.failure || link.endpoint_finished || receive.has_value(); });
         if (link.failure) std::rethrow_exception(link.failure);
+        // The peer may have returned after posting its final message.
+        if (!receive) throw std::runtime_error("Peer returned before completing the exchange");
         if (receive->stage != stage)
             throw std::runtime_error("Local split endpoints disagree on exchange stage");
         incoming = std::move(receive->bytes);
@@ -58,20 +67,17 @@ private:
 void run_in_process(const std::function<void(Exchange &)> &left_endpoint,
                     const std::function<void(Exchange &)> &right_endpoint) {
     Rendezvous link;
-    std::jthread right([&] {
-        InProcessExchange exchange(link, 1);
+    const auto run = [&](int side, const std::function<void(Exchange &)> &endpoint) {
+        InProcessExchange exchange(link, side);
         try {
-            right_endpoint(exchange);
+            endpoint(exchange);
+            link.finish();
         } catch (...) {
             link.cancel(std::current_exception());
         }
-    });
-    InProcessExchange exchange(link, 0);
-    try {
-        left_endpoint(exchange);
-    } catch (...) {
-        link.cancel(std::current_exception());
-    }
+    };
+    std::jthread right(run, 1, std::cref(right_endpoint));
+    run(0, left_endpoint);
     right.join();
     if (link.failure) std::rethrow_exception(link.failure);
 }

@@ -7,6 +7,7 @@
 #include <cstring>
 #include <optional>
 #include <stdexcept>
+#include <type_traits>
 
 namespace sim::sync {
 
@@ -21,6 +22,7 @@ public:
     template<class T>
     void swap(Stage stage, std::span<const T> local, std::vector<T> &remote,
               std::optional<std::size_t> expected = {}) {
+        static_assert(std::is_trivially_copyable_v<T>);
         const auto payload = swap_bytes(stage, std::as_bytes(local));
         if (payload.size() % sizeof(T) || (expected && payload.size() / sizeof(T) != *expected))
             throw std::runtime_error("Split peer sent an unexpected sample count");
@@ -30,6 +32,7 @@ public:
 
     template<class T, std::size_t count>
     auto swap(Stage stage, const std::array<T, count> &local) {
+        static_assert(std::is_trivially_copyable_v<T>);
         const auto payload = swap_bytes(stage, std::as_bytes(std::span{local}));
         std::array<T, count> result;
         if (payload.size() != count * sizeof(T))

@@ -83,6 +83,34 @@ bool same_bits(std::span<const T> a, std::span<const T> b) {
     return std::ranges::equal(std::as_bytes(a), std::as_bytes(b));
 }
 
+struct Diagnostics {
+    int pressure_exchanges;
+    double flux_mismatch;
+    double max_divergence;
+    double volume_flux;
+    double pressure_impulse;
+    std::array<double, 3> advected_momentum;
+};
+
+Diagnostics diagnostics(const flip::LocalDomain &domain) {
+    return {domain.pressure_exchanges(), domain.flux_mismatch(), domain.max_divergence(),
+            domain.volume_flux(), domain.pressure_impulse(), domain.advected_momentum()};
+}
+
+std::string_view difference(const Diagnostics &local, const Diagnostics &reference) {
+    if (local.pressure_exchanges != reference.pressure_exchanges) return "pressure exchange count";
+    const auto same_diagnostic = [](const double &x, const double &y) {
+        return std::isfinite(x) && same_bits(std::span(&x, 1), std::span(&y, 1));
+    };
+    if (!same_diagnostic(local.flux_mismatch, reference.flux_mismatch)) return "seam flux mismatch";
+    if (!same_diagnostic(local.max_divergence, reference.max_divergence)) return "max divergence";
+    if (!same_diagnostic(local.volume_flux, reference.volume_flux)) return "volume flux";
+    if (!same_diagnostic(local.pressure_impulse, reference.pressure_impulse)) return "pressure impulse";
+    if (!std::ranges::equal(local.advected_momentum, reference.advected_momentum, same_diagnostic))
+        return "advected momentum";
+    return {};
+}
+
 std::string_view difference(const flip::LocalDomain &local, const flip::LocalDomain &reference) {
     const auto &a = local.particles();
     const auto &b = reference.particles();
@@ -93,17 +121,7 @@ std::string_view difference(const flip::LocalDomain &local, const flip::LocalDom
     if (!same_bits(std::span(a.vx), std::span(b.vx)) ||
         !same_bits(std::span(a.vy), std::span(b.vy)) ||
         !same_bits(std::span(a.vz), std::span(b.vz))) return "particle velocities";
-    if (local.pressure_exchanges() != reference.pressure_exchanges()) return "pressure exchange count";
-    const auto same_diagnostic = [](const double &x, const double &y) {
-        return std::isfinite(x) && same_bits(std::span(&x, 1), std::span(&y, 1));
-    };
-    if (!same_diagnostic(local.flux_mismatch(), reference.flux_mismatch())) return "seam flux mismatch";
-    if (!same_diagnostic(local.max_divergence(), reference.max_divergence())) return "max divergence";
-    if (!same_diagnostic(local.volume_flux(), reference.volume_flux())) return "volume flux";
-    if (!same_diagnostic(local.pressure_impulse(), reference.pressure_impulse())) return "pressure impulse";
-    if (!std::ranges::equal(local.advected_momentum(), reference.advected_momentum(), same_diagnostic))
-        return "advected momentum";
-    return {};
+    return difference(diagnostics(local), diagnostics(reference));
 }
 
 bool verify_step(const flip::LocalDomain &local, const flip::SplitSimulation &reference,
