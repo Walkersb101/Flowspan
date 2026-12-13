@@ -1,9 +1,8 @@
 # FlipFluid CPU sandbox
 
-C++23 framework for writing a CPU FLIP solver, with an interactive 3D particle
-viewer and Dear ImGui options panel. The included simulation is **gravity and box
-collisions**, not a FLIP solver. Particle-to-grid transfers, pressure projection, and grid-to-particle
-transfers are yours to implement.
+A C++23 CPU FLIP liquid solver with an interactive 3D particle viewer and Dear
+ImGui controls. The initial scene drops 32,768 particles into a closed unit cube.
+OpenMP parallelizes the transfers, pressure projection, and particle updates.
 
 ## Build and run
 
@@ -57,15 +56,26 @@ The viewer starts paused:
 | Escape | Quit |
 
 The unit cube is the simulation domain, with Y pointing up. The ImGui panel has
-play/pause, step, reset, timestep, CPU thread count, particle size, and floor grid
-controls. Diagnostics show maximum particle speed, maximum absolute grid
-divergence, and timings for gravity, advection, and collisions. Divergence is
-computed from the face velocities; the demo grid is unused, so it starts at zero.
+play/pause, step, reset, timestep, CPU thread count, FLIP ratio, particle size,
+and floor grid controls. The default blend is 95% FLIP and 5% PIC. Set the ratio
+to zero for pure PIC or one for pure FLIP. Diagnostics show maximum particle
+speed, maximum absolute divergence in fluid cells after projection, and stage timings.
 Diagnostics are sampled before advancing the next frame. Collapse that section
 to skip the diagnostic scans; their cost is excluded from step timings. Turn on **ImGui widget examples** to browse sliders,
 inputs, plots, and other widgets. Camera input and simulation shortcuts respect
 ImGui's mouse and keyboard capture. Escape quits globally. The floor grid is a
 visual reference, not the MAC cell grid.
+
+### Scenario editor
+
+Open **Scenario editor** to preview a block in orange. Origin sets its lower
+corner in the unit cube. Size sets its extent along each axis, and Velocity
+sets its initial motion in units per second. Samples sets the number of
+particles on each axis, from 1 to 80 (512,000 total at the maximum).
+The simulation grid stays at 32³. **Apply and pause** makes the draft the new
+starting state. **Reset** replays that state, **Revert** restores its settings
+in the editor, and **Defaults** loads the original draft. Edits last for the
+viewer session.
 
 For development without graphics:
 
@@ -86,30 +96,42 @@ To build the headless runner without downloading dependencies, configure with
 The headless executable advances 240 fixed steps and prints time per step. This
 is a quick timing tool for the demo, not a representative FLIP benchmark.
 
-## Where to implement algorithms
+## Solver stages
 
 - `include/flip/simulation.hpp`: particle arrays, MAC grid data, diagnostics, and stage timings.
 - `include/flip/parallel.hpp`: OpenMP work partitioning with range algorithms.
-- `src/simulation.cpp`: initialization, `Simulation::step(dt)`, and example CPU kernels.
+- `src/simulation.cpp`: initialization, `Simulation::step(dt)`, and particle-to-grid transfer.
+- `src/projection.cpp`: box walls and the free-surface pressure solve.
+- `src/transfer.cpp`: velocity extrapolation and grid-to-particle transfer.
 - `src/viewer.cpp`: camera, controls, and rendering; no solver logic.
 - `src/headless.cpp`: the same simulation core without rendering.
 - `tests/core.cpp`: Catch2 cases for indexing, reset, invalid inputs, integration,
   box bounds, and identical results with one and four threads.
 
-Extend `Simulation::step` directly, adding functions as you implement stages:
+Each call to `Simulation::step(dt)` performs these stages.
 
-1. Classify cells and transfer particle velocities to the grid, accumulating weights.
-2. Enforce boundaries and save pre-update grid velocities in `u_previous`,
-   `v_previous`, and `w_previous`.
-3. Apply grid forces and compute divergence.
-4. Solve pressure and project grid velocities to remove divergence.
-5. Extrapolate velocities into air as needed for interpolation.
-6. Interpolate updated velocities and their changes to particles for PIC/FLIP blending.
-7. Advect particles and handle boundaries.
+1. Classify cells and accumulate weighted particle velocities on staggered faces.
+2. Set wall-normal velocities to zero, extrapolate into air, and save the face velocities.
+3. Apply gravity to interior vertical faces touching fluid.
+4. Solve for pressure and subtract its gradient to reduce fluid divergence.
+5. Extrapolate again and blend the sampled grid velocity (PIC) with the particle's
+   old velocity plus the sampled grid change (FLIP).
+6. Advect particles and handle collisions with the box.
 
-Replace the demo's particle gravity with grid forces at that point. Grid arrays
-start at zero and are otherwise unused by the demo. Allocate cell markers,
-transfer weights, and pressure solver workspace when your algorithms need them.
+Each step rebuilds the cell markers, face velocities, and transfer weights from
+the particles at the start of the step. Occupied cells are fluid and all other
+cells are air. Trilinear weights are clamped at the domain edges. Each face
+stores the weighted mean of its contributing particle velocities, or zero if
+it has no contributors. The unit cube includes its boundary points, and the
+transfer rejects out-of-domain positions and non-finite velocities.
+
+Pressure uses unit density, zero air pressure, and impermeable box walls.
+Each step groups fluid cells by checkerboard color and records their six
+neighbors. Red-black successive over-relaxation updates only those cells,
+with a barrier between colors. The relaxation factor is 1.75 for grids up
+to a quarter full and 1.9 for denser grids. Every eight sweeps the solver checks whether maximum
+residual is below 1e-4 or 1e-5 times its initial value. It stops after at most
+256 sweeps. The displayed divergence shows the remaining error.
 
 ## Adding ImGui options
 
@@ -148,9 +170,8 @@ indexing must be valid in Release builds.
 | `w` | `(n, n, n+1)` | `(i+0.5, j+0.5, k) * h` |
 | `pressure`, `divergence` | `(n, n, n)` | `(i+0.5, j+0.5, k+0.5) * h` |
 
-OpenMP divides work among threads; `parallel_for_each` uses
-`std::ranges::for_each` over each thread's contiguous element range. Independent
-particle kernels are written as:
+The optional `parallel_for_each` helper uses
+`std::ranges::for_each` over each thread's contiguous element range. An example for independent particles is
 
 ```cpp
 #include "flip/parallel.hpp"
@@ -170,22 +191,28 @@ storage order. Fills and checks use range algorithms; repeated timesteps use
 axes and reference grids. The zip and Cartesian views require a C++23 standard
 library; [GCC 13 added these](https://gcc.gnu.org/gcc-13/changes.html).
 
-The compiler vectorizes the algorithms inside each thread's chunk in optimized
-builds. GCC's `omp simd` rejects class-based range iterators, so the helper uses automatic
-vectorization instead. Verify your own kernels with GCC's
-`-fopt-info-vec-optimized`; vectorization depends on the loop, compiler, and CPU.
-Gravity and advection were verified with GCC. The arrays use normal vector
-alignment, and no fast-math flags are enabled.
+The grid-to-particle transfer blends current and previous face values once
+per component, then samples the result using fixed-base indexed loads.
+OpenMP SIMD loops cover input validation, transfer coordinates, normalization,
+face blending, and particle sampling. Particle-to-grid transfer computes
+coordinates in batches of 64 before accumulating the eight face contributions.
+The particle scatter keeps shared face updates ordered. To check your local
+build use GCC's `-fopt-info-vec-optimized` and inspect packed arithmetic in
+`objdump -dC`. Native Release builds enable the host CPU's instruction set.
 
 `OMP_NUM_THREADS` controls workers; try 1, 4, and 8 to measure overhead.
 The default OpenMP limit can be excessive for this small demo. For explicit
 pinning, try `OMP_PROC_BIND=close OMP_PLACES=cores`.
 
-Particle-to-grid scattering has shared writes: do **not** copy the independent
-particle loop pattern into that stage. Choose atomics, cell-owned gathering, or
-thread-local accumulation with a reduction. Likewise, use separate input and
-output buffers for a parallel Jacobi pressure iteration; an in-place update has
-different dependencies.
+Particle-to-grid transfer runs up to four OpenMP sections. One section owns the cell markers
+and one owns each of the three face-velocity components and its weights. Each
+section visits particles in the same order at every thread count. Velocity
+sums and weights are accumulated together for adjacent faces. Small particle
+sets run serially to avoid starting a team. During a timestep the cell-marker
+section also builds extrapolation masks while the other sections scatter.
+The masks identify neighbors in fluid for each destination face in air.
+Projection changes the velocities while preserving cell classifications, so
+the second pass reuses those masks with the updated values.
 
 The viewer starts with a fixed `1/120` second step, adjustable in ImGui, and limits catch-up work to eight
 steps per frame. Under load it discards excess wall time to keep controls usable.
@@ -231,3 +258,111 @@ benchmark. Stage timers add a small clock-reading overhead even in normal builds
 GitHub Actions runs the headless Debug, Release, and sanitizer tests on pushes
 and pull requests. It can also be run manually from the Actions tab. CI uses
 Linux; the 3D viewer is checked locally rather than opened on CI runners.
+
+## Shared simulation primitives
+
+`include/sim` is independent of FLIP and rendering. A lattice defines
+x-fastest indexing, spacing, and the lower corner in world coordinates.
+A scalar field owns its samples. Its consumer defines their physical meaning
+and centering. Staggered face storage supplies the offsets for x-, y-, and
+z-normal face samples. Particle columns own their data and borrowed views
+are invalidated on resize. Sampling uses clamped index-space coordinates.
+
+The FLIP grid composes these types and owns its pressure, fluid markers,
+transfer weights, previous velocity, and transient stencils. Coordinate
+scales, walls, gravity, FLIP blending, and the pressure solve remain solver
+choices. The scenario editor and renderer stay in the viewer.
+
+The headless runner uses a fixed-duration window with a local step limit.
+The coupled-window helper stages copies of both participant states, performs
+one explicit exchange at the beginning, and publishes the two trial states
+only if exchange and both local advances accept. Participants define their own
+step limits and exchange quantities. Callbacks may mutate trial state only
+and the helper relies on independent copy semantics. The analytic impulse
+test uses a lumped body and a collection of parcels with different local step
+limits. It checks momentum conservation and rollback. The copy-based prototype
+is intended for small states. The split tank uses its own iterative pressure exchange.
+
+## Split-tank wave benchmark
+
+```sh
+cmake --preset headless-release
+cmake --build --preset headless-release -j 6
+OMP_NUM_THREADS=4 ./build/headless-release/flip_wave build/wave.csv all
+MPLBACKEND=Agg uv run --no-project --with matplotlib tools/plot_wave.py build/wave.csv build/wave.png
+```
+
+Use `rest`, `left` or `right` instead of `all` to select one case. Each run
+compares a split tank with the same particles in an unsplit tank over 288
+steps. The plot shows surface heights at x = 0.375 and 0.625. The executable
+returns a failure status if a numerical check fails.
+
+Two FLIP instances own 16 × 32 × 32 cells each. The left domain owns the
+shared normal velocity at x = 0.5. A particle on that plane belongs to the
+right domain. Two columns of neighbouring data support particle transfer
+and velocity interpolation. Stable particle IDs preserve deposition order
+when particles move between domains.
+
+The pressure solve can use a wider region independently. Set
+`FLIP_PRESSURE_BATCH` at configure time to 1, 2, 4 or 8 red-black sweeps
+per exchange. The default is 1. Each sweep needs two columns. For example, to try eight
+pressure columns and four sweeps per exchange, run
+
+```sh
+cmake --preset headless-release -B build/batch4 -DFLIP_BUILD_MPI=ON -DFLIP_PRESSURE_BATCH=4
+cmake --build build/batch4 -j 6
+OMP_NUM_THREADS=4 ./build/batch4/flip_wave build/batch4/wave.csv all
+OMP_NUM_THREADS=1 mpiexec -n 2 ./build/batch4/flip_mpi_wave all 288 --verify
+```
+
+The ranks exchange the pressure source once per active solve. Wider batches
+also exchange the extended wet mask. After each colour update, the outermost
+column of neighbouring values can no longer be used for another update.
+The solver shrinks the region it updates by one column and refreshes the
+halo at the end of the batch. The residual check still runs every eight
+sweeps. Both ranks must use the same batch size.
+
+The right domain predicts wet interface velocities before accepting the
+left domain's values. The benchmark requires zero absolute difference in
+these predictions, particle positions and velocities, and probe heights
+against the matched reference. See the [cluster milestone](research/COUPLING_MILESTONES.md#f1b-run-the-same-tank-in-two-processes).
+
+## Two-process split tank
+
+Enable MPI in a separate build. The default presets keep the solver and
+viewer independent of MPI. Use an MPI installation with a C++ compiler
+wrapper and launcher from the same distribution.
+
+```sh
+cmake --preset headless-release -B build/mpi -DFLIP_BUILD_MPI=ON
+cmake --build build/mpi -j 6
+ctest --test-dir build/mpi --output-on-failure
+OMP_NUM_THREADS=1 mpiexec -n 2 ./build/mpi/flip_mpi_wave all 288 --verify
+OMP_NUM_THREADS=1 mpiexec -n 2 ./build/mpi/flip_mpi_wave left 288
+```
+
+Use verification to compare the two processes with the in-process split
+solver. Use the ordinary `flip_wave` executable to compare that solver
+with a single, unsplit tank. Run without verification for performance and
+memory measurements so the reference simulation does not affect them.
+
+For two machines, install the same executable and compatible MPI runtime
+on each host. The packed messages use native byte order, floating-point
+representation and record layout. Use compatible machines and builds.
+With Open MPI and a shared working directory, replace
+`node-a,node-b` with the allocated hosts and run from the project root.
+
+```sh
+OMP_NUM_THREADS=1 mpiexec --host node-a,node-b --map-by ppr:1:node -n 2 \
+    -x OMP_NUM_THREADS ./build/mpi/flip_mpi_wave all 288 --verify
+```
+
+For an Open MPI TCP check on a single host, use the loopback interface.
+
+```sh
+OMP_NUM_THREADS=1 mpiexec -n 2 --mca pml ob1 --mca btl self,tcp \
+    --mca btl_tcp_if_include lo ./build/mpi/flip_mpi_wave all 288 --verify
+```
+
+Loopback exercises TCP serialization and transport on one machine. It
+cannot measure inter-host latency or verify deployment on a cluster.

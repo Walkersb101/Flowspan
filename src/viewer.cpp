@@ -12,18 +12,17 @@
 
 namespace {
 void draw_particles(const flip::Particles &p, float radius) {
-    for (auto [x, y, z] : std::views::zip(p.x, p.y, p.z)) {
-        rlCheckRenderBatchLimit(6);
-        rlBegin(RL_LINES);
-        rlColor4ub(75, 190, 245, 255);
+    rlBegin(RL_LINES);
+    rlColor4ub(75, 190, 245, 255);
+    for (auto [x, y, z] : p.positions()) {
         rlVertex3f(x - radius, y, z);
         rlVertex3f(x + radius, y, z);
         rlVertex3f(x, y - radius, z);
         rlVertex3f(x, y + radius, z);
         rlVertex3f(x, y, z - radius);
         rlVertex3f(x, y, z + radius);
-        rlEnd();
     }
+    rlEnd();
 }
 } // namespace
 
@@ -36,6 +35,8 @@ int main(int argc, char **argv) {
     rlImGuiSetup(true);
     ImGui::GetIO().IniFilename = nullptr;
     flip::Simulation simulation;
+    auto draft = simulation.scenario();
+    bool preview = false;
     Camera3D camera{{2, 1.5f, 2}, {0.5f, 0.5f, 0.5f}, {0, 1, 0}, 45, CAMERA_PERSPECTIVE};
     float yaw = 0.8f, pitch = 0.4f, distance = 2.5f;
     float dt = 1.0f / 120.0f;
@@ -57,6 +58,7 @@ int main(int argc, char **argv) {
         bool single_step = paused && !io.WantCaptureKeyboard && IsKeyPressed(KEY_N);
         if (!io.WantCaptureKeyboard && IsKeyPressed(KEY_G)) show_grid = !show_grid;
 
+        preview = false;
         ImGui::SetNextWindowPos({16, 16}, ImGuiCond_FirstUseEver);
         ImGui::SetNextWindowSize({340, 0}, ImGuiCond_FirstUseEver);
         if (ImGui::Begin("Simulation", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
@@ -71,26 +73,57 @@ int main(int argc, char **argv) {
             ImGui::SameLine();
             if (ImGui::Button("Reset")) reset = true;
             ImGui::Separator();
+            preview = ImGui::CollapsingHeader("Scenario editor");
+            if (preview) {
+                ImGui::TextUnformatted("Block coordinates (X, Y, Z)");
+                constexpr auto clamp = ImGuiSliderFlags_AlwaysClamp;
+                ImGui::SliderFloat3("Origin", draft.origin.data(), 0, 0.99f, "%.2f", clamp);
+                ImGui::SliderFloat3("Size", draft.size.data(), 0.01f, 1, "%.2f", clamp);
+                ImGui::SliderFloat3("Velocity", draft.velocity.data(), -5, 5, "%.2f", clamp);
+                ImGui::SliderInt3("Samples", draft.samples.data(), 1, flip::Scenario::max_samples,
+                                  "%d", clamp);
+                bool fits = true;
+                for (int axis = 0; axis < 3; ++axis)
+                    fits &= draft.origin[axis] + draft.size[axis] <= 1;
+                ImGui::Text("%d particles", draft.count());
+                if (!fits) ImGui::TextColored({1, 0.6f, 0.3f, 1}, "Block extends outside the box");
+                ImGui::BeginDisabled(!fits);
+                if (ImGui::Button("Apply and pause")) {
+                    simulation.reset(draft);
+                    paused = true;
+                    toggle_play = single_step = reset = false;
+                    simulation_time = accumulator = step_ms = 0;
+                }
+                ImGui::EndDisabled();
+                ImGui::SameLine();
+                if (ImGui::Button("Revert")) draft = simulation.scenario();
+                ImGui::SameLine();
+                if (ImGui::Button("Defaults")) draft = {};
+                ImGui::Separator();
+            }
             if (ImGui::SliderInt("CPU threads", &threads, 1, omp_get_num_procs()))
                 omp_set_num_threads(threads);
             if (ImGui::SliderFloat("Time step (s)", &dt, 1.0f / 240, 1.0f / 30, "%.5f"))
                 accumulator = 0;
+            ImGui::SliderFloat("FLIP ratio", &simulation.flip_ratio, 0, 1, "%.2f",
+                               ImGuiSliderFlags_AlwaysClamp);
             ImGui::Checkbox("Floor grid", &show_grid);
             ImGui::SliderFloat("Particle size", &particle_radius, 0.001f, 0.012f, "%.3f");
             ImGui::Checkbox("ImGui widget examples", &show_demo);
             if (ImGui::CollapsingHeader("Diagnostics", ImGuiTreeNodeFlags_DefaultOpen)) {
                 const auto diagnostics = simulation.diagnostics();
                 ImGui::Text("Max particle speed: %.4f units/s", diagnostics.max_speed);
-                ImGui::Text("Grid max |div|: %.4f /s", diagnostics.max_abs_divergence);
-                ImGui::TextDisabled("Demo grid is unused; divergence is initially zero.");
+                ImGui::Text("Fluid max |div|: %.4f /s", diagnostics.max_abs_divergence);
+                ImGui::Text("Particle to grid: %.3f ms", simulation.timings.particle_to_grid_ms);
                 ImGui::Text("Gravity: %.3f ms", simulation.timings.gravity_ms);
+                ImGui::Text("Projection: %.3f ms", simulation.timings.projection_ms);
+                ImGui::Text("Grid to particle: %.3f ms", simulation.timings.grid_to_particle_ms);
                 ImGui::Text("Advection: %.3f ms", simulation.timings.advection_ms);
                 ImGui::Text("Collisions: %.3f ms", simulation.timings.collisions_ms);
             }
             ImGui::Separator();
             ImGui::TextUnformatted("Space: play/pause | N: step | R: reset");
             ImGui::TextUnformatted("Right drag: orbit | Wheel: zoom");
-            ImGui::TextUnformatted("Demo: gravity + box collisions");
         }
         ImGui::End();
         if (show_demo) ImGui::ShowDemoWindow(&show_demo);
@@ -141,6 +174,13 @@ int main(int argc, char **argv) {
         }
         DrawCubeWires({0.5f, 0.5f, 0.5f}, 1, 1, 1, {100, 115, 135, 255});
         draw_particles(simulation.particles, particle_radius);
+        if (preview) {
+            const auto &size = draft.size;
+            const auto &origin = draft.origin;
+            DrawCubeWires({origin[0] + size[0] / 2, origin[1] + size[1] / 2,
+                           origin[2] + size[2] / 2},
+                          size[0], size[1], size[2], ORANGE);
+        }
         EndMode3D();
         rlImGuiEnd();
         EndDrawing();

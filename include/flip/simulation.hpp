@@ -1,56 +1,62 @@
 #pragma once
 
-#include <cassert>
-#include <cstddef>
-#include <ranges>
-#include <tuple>
+#include "flip/piston_projection.hpp"
+#include "sim/lattice.hpp"
+#include "sim/particles.hpp"
+
+#include <array>
 #include <vector>
 
 namespace flip {
 
-// Separate component arrays keep the inner loops contiguous for SIMD.
-struct Particles {
-    std::vector<float> x, y, z;
-    std::vector<float> vx, vy, vz;
-    std::size_t size() const { return x.size(); }
-    void resize(std::size_t count);
-    void validate() const;
-};
+using sim::Field3D;
+using sim::Particles;
 
-struct Field3D {
-    const int nx, ny, nz;
-    std::vector<float> values;
-
-    Field3D(int nx, int ny, int nz);
-    auto cells() const {
-        return std::views::cartesian_product(std::views::iota(0, nz), std::views::iota(0, ny),
-                                             std::views::iota(0, nx)) |
-               std::views::transform([](auto cell) {
-                   auto [k, j, i] = cell;
-                   return std::tuple{i, j, k};
-               });
-    }
-    std::size_t index(int i, int j, int k) const {
-        assert(i >= 0 && i < nx && j >= 0 && j < ny && k >= 0 && k < nz);
-        return (static_cast<std::size_t>(k) * ny + j) * nx + i;
-    }
-    float &operator()(int i, int j, int k) { return values[index(i, j, k)]; }
-    float operator()(int i, int j, int k) const { return values[index(i, j, k)]; }
-};
+enum class CellType { air, fluid };
 
 struct MacGrid {
     // Unit cube, x-fastest indexing. Face velocities and cell-centered pressure.
     static constexpr int resolution = 32;
     static constexpr float spacing = 1.0f / resolution;
-    Field3D u{resolution + 1, resolution, resolution};
-    Field3D v{resolution, resolution + 1, resolution};
-    Field3D w{resolution, resolution, resolution + 1};
-    Field3D pressure{resolution, resolution, resolution};
-    Field3D divergence{resolution, resolution, resolution};
-    Field3D u_previous{resolution + 1, resolution, resolution};
-    Field3D v_previous{resolution, resolution + 1, resolution};
-    Field3D w_previous{resolution, resolution, resolution + 1};
+    const sim::Lattice3D cells;
+    MacGrid() : MacGrid({resolution, resolution, resolution, spacing}) {}
+    sim::StaggeredFaces velocity{cells};
+    sim::StaggeredFaces previous{cells};
+    sim::StaggeredFaces weight{cells};
+    Field3D pressure{cells};
+    Field3D divergence{cells};
+    // Cell markers use the same x-fastest indexing as pressure.
+    std::vector<CellType> cell_types =
+        std::vector<CellType>(pressure.values.size(), CellType::air);
     void clear();
+    void enforce_walls();
+    void extrapolate();
+    void prepare_extrapolation();
+    // Reuse the preceding extrapolation stencils while cell_types is unchanged.
+    void extrapolate_from_stencils();
+    void project(float dt);
+    // Pressure projection for a fully wetted chamber; positions in x are
+    // reconstructed from the prescribed piston and outlet for this step.
+    PistonProjectionResult project(double dt, const PistonBoundary &boundary) {
+        return project_piston_chamber(dt, boundary, velocity, pressure, divergence);
+    }
+
+private:
+    friend class Simulation;
+    explicit MacGrid(sim::Lattice3D geometry) : cells(geometry) {}
+
+    struct PressureStencil {
+        int cell;
+        int diagonal;
+        std::array<int, 6> neighbors;
+    };
+    std::array<std::vector<PressureStencil>, 2> pressure_stencils;
+
+    struct ExtrapolationStencil {
+        int face;
+        unsigned samples;
+    };
+    std::array<std::vector<ExtrapolationStencil>, 3> extrapolation_stencils;
 };
 
 struct Diagnostics {
@@ -62,6 +68,18 @@ struct StepTimings {
     double gravity_ms = 0;
     double advection_ms = 0;
     double collisions_ms = 0;
+    double particle_to_grid_ms = 0;
+    double projection_ms = 0;
+    double grid_to_particle_ms = 0;
+};
+
+struct Scenario {
+    std::array<float, 3> origin{0.1f, 0.35f, 0.25f};
+    std::array<float, 3> size{0.5f, 0.5f, 0.5f};
+    std::array<float, 3> velocity{0.15f, 0, 0};
+    static constexpr int max_samples = 80;
+    std::array<int, 3> samples{32, 32, 32};
+    int count() const { return samples[0] * samples[1] * samples[2]; }
 };
 
 class Simulation {
@@ -69,12 +87,24 @@ public:
     Particles particles;
     MacGrid grid;
     StepTimings timings;
+    float flip_ratio = 0.95f;
     Simulation();
     void reset();
+    void reset(const Scenario &scenario);
+    const Scenario &scenario() const { return initial; }
     void step(float dt);
     Diagnostics diagnostics() const;
 
+    void transfer_particles_to_grid();
+    void transfer_grid_to_particles(float flip_ratio);
+
 private:
+    friend class LocalDomain;
+    explicit Simulation(sim::Lattice3D geometry) : grid(geometry) {}
+    Scenario initial;
+    void transfer_particles_to_grid(bool prepare_extrapolation);
+    void scatter_particles(const Particles &samples, bool prepare_extrapolation);
+    std::vector<float> blended_faces;
     void apply_gravity(float dt);
     void advect_particles(float dt);
     void collide_with_box();
