@@ -1,4 +1,4 @@
-# FlipFluid CPU sandbox
+# Flowspan CPU sandbox
 
 A C++23 CPU FLIP liquid solver with an interactive 3D particle viewer and Dear
 ImGui controls. The initial scene drops 32,768 particles into a closed unit cube.

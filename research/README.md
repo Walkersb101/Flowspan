@@ -1,4 +1,4 @@
-# FlipFluid engineering decisions
+# Flowspan engineering decisions
 
 These recommendations address a C++23 workstation engine with headless simulation and Blender authoring. Each linked investigation includes a build-or-adopt assessment, assumptions, sources and a proposed test. Effort estimates overlap and describe the scope in each record. They are unsuitable for summing into a project schedule.
 

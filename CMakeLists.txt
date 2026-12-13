@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(FlipFluid LANGUAGES C CXX)
+project(Flowspan LANGUAGES C CXX)
 
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 option(FLIP_BUILD_VIEWER "Build the interactive 3D viewer" ON)

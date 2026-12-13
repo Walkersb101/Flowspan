@@ -30,7 +30,7 @@ void draw_particles(const flip::Particles &p, float radius) {
 int main(int argc, char **argv) {
   const bool smoke = argc == 2 && std::strcmp(argv[1], "--smoke") == 0;
   SetConfigFlags(FLAG_WINDOW_RESIZABLE | FLAG_MSAA_4X_HINT);
-  InitWindow(1280, 800, "FlipFluid | CPU simulation sandbox");
+  InitWindow(1280, 800, "Flowspan | CPU simulation sandbox");
   if (!IsWindowReady()) return 1;
   SetTargetFPS(60);
   rlImGuiSetup(true);

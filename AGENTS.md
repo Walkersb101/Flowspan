@@ -1,4 +1,4 @@
-# FlipFluid engineering rules
+# Flowspan engineering rules
 
 ## 1. Keep the code close to the math
 
