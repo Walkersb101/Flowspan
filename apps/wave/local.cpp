@@ -12,7 +12,7 @@
 #include <utility>
 #include <vector>
 
-#include "wave_metrics.hpp"
+#include "metrics.hpp"
 
 namespace {
 

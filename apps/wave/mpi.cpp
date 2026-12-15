@@ -16,8 +16,8 @@
 
 #include "flip/pressure_batch.hpp"
 #include "flip/split.hpp"
-#include "flip/wave.hpp"
 #include "mpi/exchange.hpp"
+#include "scenario.hpp"
 
 namespace {
 

@@ -1,6 +1,6 @@
 # Earlier FLIP–piston verification
 
-Milestone numbers below refer to the original piston plan. See the [active fluid milestones](COUPLING_MILESTONES.md) for current work.
+Milestone numbers below refer to the original piston plan. See the [active fluid milestones](../research/coupling-roadmap.md) for current work.
 
 ## Standalone FLIP baseline
 

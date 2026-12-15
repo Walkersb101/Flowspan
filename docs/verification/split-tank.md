@@ -1,122 +1,12 @@
-# Coupling independent fluid simulations
+# Split-tank verification
 
-**First deliverable — a wave travels from simulation A into simulation B,
-reflects off the far wall and returns to A.** Compare it with the same wave
-in one uninterrupted tank. The join should be invisible in the flow and in
-the measurements within the agreed numerical tolerance.
-
-Start with two instances of FLIP simulating the same liquid. This isolates
-errors introduced by coupling. Each instance owns its domain, particles,
-grid, pressure solve, history and clock. Each advances locally using boundary
-data from its neighbour. Only the coupling driver coordinates exchanges and
-acceptance. The two domains solve the same discrete pressure equations as the
-unsplit tank. Neither rank assembles the whole grid.
-Both instances can initially run in one process.
-
-## F1. Pass a wave across a split tank and back
-
-Split a rectangular tank vertically on matching grid faces. Start with the
-same cell spacing and timestep on both sides. Use a free surface with a
-small raised region on the left. Keep the disturbance away from the join
-initially. Generate one initial state in world coordinates and partition it
-so the unsplit control starts with exactly the same particles and velocities.
-
-1. **Open the internal boundary.** Keep physical walls on the outside.
-   Exchange the neighbouring samples needed for classification, transfer,
-   projection and interpolation. Give shared faces one owner. Check a flat
-   resting pool first. The join must neither drain the pool nor generate flow.
-2. **Connect the local pressure solves.** Give each cell the same red
-   or black colour as in the unsplit grid. Exchange the red boundary source once
-   and reproduce red updates locally from two layers of black pressures.
-   Exchange black pressures after each sweep and use the maximum residual
-   across both domains. Compare wet face velocities before synchronization. The left
-   domain publishes the shared value. Treat dry faces as free surfaces.
-3. **Move material in both directions.** Hand each crossing particle and its
-   carried state to the receiving domain exactly once. Ghost copies support
-   stencils only. Verify a known crossing in each direction, including a
-   particle landing exactly on the join. Track signed volume flux, advected
-   momentum and pressure impulse separately. Avoid adding a second momentum
-   update for transport already represented by the particles.
-
-**Review gate.** Plot surface height at probes on both sides over the
-outbound and return journeys. Compare arrival time, amplitude and spurious
-reflection with the unsplit run. Check local divergence, cumulative volume
-imbalance, unique particle ownership and total momentum including external
-forces. Repeat with the initial disturbance on the right. A prescribed
-inflow alone cannot pass this test because the receiving simulation must
-influence the sender.
-
-## F1b. Run the same tank in two processes
-
-Keep the physics and timestep fixed. Give each process one domain. Start
-with two local MPI ranks, then run one rank per machine. Use the same
-pack and unpack routines for local tests and MPI. Keep MPI outside FLIP.
-A domain may only inspect its own arrays and received data.
-
-- Pack nearby particle samples on the sender for stencil support. Temporary
-  ghost samples carry no ownership. Exchange owner face velocities and wet
-  masks before the stages that consume them.
-- During projection send interface values and reduce convergence errors.
-  Identify the step, stage and iteration. Both ranks must agree to advance
-  or fail together. Measure round trips as well as bytes per step.
-- After advection, move crossing particles with all carried state. Use
-  stable IDs in verification runs to check for duplicate or missing owners.
-
-Repeat F1 on one and two hosts against the in-process result. Record
-pressure exchanges, time waiting for neighbours, communication volume,
-peak memory per rank and end-to-end time. Test larger tanks before claiming
-speedup. Keep the ordinary headless build usable without MPI.
-
-## F2. Let each simulation choose its timestep
-
-Repeat F1 with A taking one step and B taking two per exchange window,
-then swap roles. Each solver chooses local steps up to the common end time.
-Specify when boundary samples are valid and how crossings reach the neighbour
-during substeps. Compare integrated fluxes and impulses over the same interval.
-Do not equate a final velocity sample with a window average.
-
-Start from the existing [window helper](../include/sync/time_window.hpp).
-Its single initial exchange cannot by itself enforce end-of-window agreement.
-Keep trial transfers private. If interface iteration fails, restore both
-clocks, solver histories and pending transfers, then retry a shorter window
-with bounded retries. Force rejection after a crossing and compare replay
-with a clean run. Check that wave errors decrease as windows shrink.
-
-## F3. Couple coarse and fine domains
-
-Refine one side by a factor of two in each dimension. Verify that constant
-fields survive mapping and that the signed sum of fine-face volume fluxes
-balances the coarse face. Check momentum transport and pressure work across
-the join. Repeat the wave in both directions against uniform coarse and fine
-references. Report reflection, conservation error and cost at matched accuracy.
-
-## F4. Couple different fluid methods
-
-Choose a second fluid solver that can reproduce the wave independently.
-Replace one FLIP participant and repeat F1 before combining unequal steps
-and grids. Exchange physical boundary data in world units. Keep conversions
-between particles and the other solver's representation local to the adapter.
-Require bidirectional mass and momentum transfer without exposing either
-solver's internal arrays to the other.
-
-## Evidence at every milestone
-
-Set tolerances before evaluating the coupled case using the resting solution,
-known crossing tests and unsplit refinement studies. Measure liquid volume
-independently of marker count. Keep headless regressions and check thread
-consistency. Follow [AGENTS.md](../AGENTS.md) for builds and sanitizers.
-Record matched commands, hardware, solver settings, accuracy, median runtime
-and spread per simulated second. Include exchange, iteration and retry costs.
-
-Fluid–solid coupling remains a later track. Preserve the [piston and replay
-results](COUPLING_VERIFICATION.md). Different liquid materials and surface
-tension are separate physical extensions.
+These records cover F1, F1b, and the wider pressure halos. See the [coupling roadmap](../research/coupling-roadmap.md) for acceptance criteria and the [benchmark guide](../guides/wave.md) for current commands.
 
 ## F1 verification record before the MPI refactor
 
 Working tree based on 3622aa2d490b16dbf71c0c9e2d16de247e4b24fc, Intel Core
 Ultra 7 255H, portable headless Release, deterministic seeding. Follow the
-[benchmark commands](../README.md#split-tank-wave-benchmark) three times with
+[benchmark commands](../guides/wave.md#split-tank-wave-benchmark) three times with
 four OpenMP threads and once with one. Each case runs 288 steps at 1/240 s.
 The driver alternates split and reference execution order each step.
 
@@ -137,7 +27,7 @@ No network timings were measured.
 ## F1b verification on one host before communication optimization
 
 Same base revision, machine and cases as the F1 record above, with F1b
-working-tree edits. Reproduce using the [two-process commands](../README.md#two-process-split-tank).
+working-tree edits. Reproduce using the [two-process commands](../guides/wave.md#two-process-split-tank).
 The normal headless Debug, Release and ASan/UBSan builds each passed 33
 tests. The MPI Release build passed 34 including the two-rank smoke test.
 
@@ -201,7 +91,7 @@ header and skip a separate size handshake. MPI Sendrecv calls fell from
 bytes sent across both ranks fell from 272,796,856 to 266,647,000.
 The main saving is fewer synchronization points.
 
-Run the [verification commands](../README.md#two-process-split-tank) with
+Run the [verification commands](../guides/wave.md#two-process-split-tank) with
 `all 288 --verify` on both transports. All three cases passed on each.
 The four-thread in-process benchmark produced the same CSV bytes as before
 the optimization. Maximum particle position, particle velocity, wet interface
@@ -236,7 +126,7 @@ with ranges in parentheses. Sendrecv uses the slower rank per run.
 The baseline executable had SHA-256
 `fc30d87d0856e7666521c889defe25bcbc0f016818c88add8ffffc6e26685cd0`.
 Use the same hardware, base revision, deterministic scene and timing commands
-as the previous section. Build using the [batch option](../README.md#split-tank-wave-benchmark).
+as the previous section. Build using the [batch option](../guides/wave.md#split-tank-wave-benchmark).
 Run the two transports in each round, rotating sweep counts in this order
 to balance run position. The orders were (1,2,4,8), (2,8,1,4), (4,1,8,2), (8,4,2,1).
 

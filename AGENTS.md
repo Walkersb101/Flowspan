@@ -34,15 +34,25 @@ optional dependencies optional. Update the README component map when a
 boundary changes. Check that a reusable component can build and be tested
 independently of its optional callers.
 
-Give each module and function a clear responsibility. Choose boundaries, data
-ownership, and dependencies based on how the solver works and how the code is
-likely to change. Review these choices when adding a feature. Introduce an
-abstraction when it clarifies the math, the responsibilities, or the data flow.
+Give each application its own directory under `apps/`, with its entry point,
+private helpers and CMake file. Keep related entry points together when they
+run the same workload through different transports. Put their tests in the
+matching directory under `tests/apps/`. Name private files so their owner and
+purpose are easy to find. Keep the README a short map of where to work and put
+detailed workflows in `docs/guides/`. Document implemented numerical methods
+in `docs/methods/`, plans and investigations in `docs/research/`, and measured
+results in `docs/verification/`. Use descriptive filenames and update the
+documentation index when adding or moving a page.
 
-Agents have ownership of the codebase and permission to restructure it when
-the project's scope changes and the existing structure stops serving it.
-Explain the reason for a consequential structural change and verify the
-behavior that callers rely on.
+Own the codebase. Restructure components whenever the current layout obscures
+responsibilities or makes the code hard to find, read, test or extend. Remove
+obsolete code once you have checked its callers and confirmed it serves no
+supported behavior. Git history already records removed code. Explain
+consequential structural changes and verify the behavior callers rely on.
+
+Keep generated outputs under one ignored top-level directory, `build/`.
+Use a subdirectory per CMake configuration or benchmark variant. Remove stale
+generated build trees when replacing them.
 
 ## 3. Use the appropriate model for the work
 

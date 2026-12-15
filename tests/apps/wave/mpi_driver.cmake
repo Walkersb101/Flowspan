@@ -1,4 +1,5 @@
-add_executable(flip_mpi_driver_tests mpi/driver.cpp)
+add_executable(flip_mpi_driver_tests mpi_driver.cpp)
+target_include_directories(flip_mpi_driver_tests PRIVATE "${PROJECT_SOURCE_DIR}/apps/wave")
 target_link_libraries(flip_mpi_driver_tests PRIVATE flip_split sim_mpi)
 
 foreach(case IN ITEMS comparisons all single arguments extra size initial step init finalize rank thread batch unknown rss)

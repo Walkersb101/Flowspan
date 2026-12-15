@@ -1,6 +1,6 @@
 # Build the actual application entry point with a test-only name so the test
 # can run it repeatedly in one process with a fresh script each time.
-add_library(flip_viewer_entry OBJECT ${PROJECT_SOURCE_DIR}/apps/viewer.cpp)
+add_library(flip_viewer_entry OBJECT "${PROJECT_SOURCE_DIR}/apps/viewer/main.cpp")
 target_compile_definitions(flip_viewer_entry PRIVATE main=flip_viewer_main)
 target_link_libraries(flip_viewer_entry PRIVATE flip_core)
 

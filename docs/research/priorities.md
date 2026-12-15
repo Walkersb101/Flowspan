@@ -2,7 +2,7 @@
 
 ## Current work — coupling independent fluid simulations
 
-Follow the [active milestones](research/COUPLING_MILESTONES.md). First test
+Follow the [active milestones](coupling-roadmap.md). First test
 a permeable join between two FLIP domains against an unsplit tank. Prioritize
 agreement between local pressure solves, conservative transport and wave
 reflection. Verify the interface across two processes before studying unequal timesteps, nonmatching grids and different

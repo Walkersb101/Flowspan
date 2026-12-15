@@ -7,7 +7,7 @@
 #include <vector>
 
 #include "flip/split.hpp"
-#include "flip/wave.hpp"
+#include "scenario.hpp"
 
 namespace flip::wave {
 

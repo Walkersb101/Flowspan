@@ -93,7 +93,7 @@ int get_usage(int who, rusage *usage) {
 #define MPI_Allreduce allreduce
 #define MPI_Barrier barrier
 #define getrusage get_usage
-#include "../../apps/mpi_wave.cpp"
+#include "mpi.cpp"
 #undef getrusage
 #undef MPI_Barrier
 #undef MPI_Allreduce
