@@ -22,6 +22,9 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libopenmpi-dev openmpi-bin libgl1-mesa-dev libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev
       - name: Run instrumented tests and check line coverage
+        env:
+          # Two-rank correctness tests can share a CPU slot on hosted runners.
+          OMPI_MCA_rmaps_base_oversubscribe: "1"
         run: pipx run --spec uv uv run tools/coverage.py
 
   test:
