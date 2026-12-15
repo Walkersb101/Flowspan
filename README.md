@@ -146,3 +146,8 @@ instances by source line and ignoring non-code lines such as closing braces.
 Tests and dependency sources are outside the metric. The report measures
 the current Linux configuration, with four pressure sweeps per exchange.
 Use the other pressure widths and sanitizer presets for separate regressions.
+
+The branch coverage goal is 100% of reachable outcomes in project code.
+The report shows GCC's raw branch count, which includes compiler-generated
+paths. Use the report to identify missing tests for reachable decisions.
+CI currently enforces the 100% executable-line target.

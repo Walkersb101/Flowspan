@@ -119,13 +119,19 @@ through `uv run tools/format.py` before committing C++ changes. Verify with
 style. Do not reformat generated or third-party code. Keep broad formatting
 changes separate from functional changes for review.
 
-## 8. Test behavior and maintain full line coverage
+## 8. Test behavior and pursue full line and branch coverage
 
 Target 100% executable-line coverage of project C++ under `include/`, `src/`
 and `apps/`. Include optional MPI and viewer paths. Run `uv run tools/coverage.py`
 to collect a fresh report. Inspect uncovered lines and keep adding meaningful
-tests until the target is met. Report branch coverage separately. Never remove
-checks, hide executable lines, or relax tolerances to raise a coverage score.
+tests until the target is met.
+
+Aim for 100% of reachable branch outcomes in project code. Test both outcomes
+of decisions, including short-circuit conditions, boundary cases, and
+recoverable failures. Investigate uncovered outcomes before classifying them
+as unreachable or compiler-generated. Report raw branch coverage separately
+and explain any remaining gaps. Never remove checks, hide executable code, or
+relax tolerances to raise a coverage score.
 
 Test each component in isolation and its contracts in integration. For a
 defect, reproduce the failing behavior with a regression test before closing
