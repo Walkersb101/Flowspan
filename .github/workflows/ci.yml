@@ -25,6 +25,7 @@ jobs:
         env:
           # Two-rank correctness tests can share a CPU slot on hosted runners.
           OMPI_MCA_rmaps_base_oversubscribe: "1"
+          CMAKE_BUILD_PARALLEL_LEVEL: "2"
         run: pipx run --spec uv uv run tools/coverage.py
 
   test:
@@ -36,8 +37,9 @@ jobs:
     steps:
       - uses: actions/checkout@v7.0.1
       - name: Configure
-        run: cmake --preset ${{ matrix.preset }}
+        # Tests that exercise thread counts set their own team sizes.
+        run: cmake --preset ${{ matrix.preset }} -DFLIP_TEST_OMP_THREADS=1
       - name: Build
         run: cmake --build --preset ${{ matrix.preset }} -j 2
       - name: Test
-        run: ctest --preset ${{ matrix.preset }}
+        run: ctest --preset ${{ matrix.preset }} --parallel 2
