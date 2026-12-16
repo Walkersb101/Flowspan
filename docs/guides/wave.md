@@ -83,3 +83,33 @@ OMP_NUM_THREADS=1 mpiexec -n 2 --mca pml ob1 --mca btl self,tcp \
 
 Loopback exercises TCP serialization and transport on one machine. It
 cannot measure inter-host latency or verify deployment on a cluster.
+
+## Independent timesteps
+
+Run the in-process multirate wave benchmark with independent local step
+counts. The fifth argument divides the nominal window of 1/120 second, and an
+optional sixth argument sets the interface pressure tolerance in m²/s²
+(default 0.006). A rejected window can be retried at a smaller duration. The
+CSV reports the actual shared time and step counts and compares probes with a
+time-refined unsplit tank. Both use the deposited-mass projection. The CSV
+reports column-maximum heights and continuous marker-volume heights at the
+probes.
+
+```sh
+cmake --preset headless-release
+cmake --build --preset headless-release --target flip_multirate_wave
+OMP_NUM_THREADS=1 ./build/headless-release/flip_multirate_wave left 2 3 12 1 > build/f2-left.csv
+OMP_NUM_THREADS=1 ./build/headless-release/flip_multirate_wave right 5 3 12 1 > build/f2-right.csv
+```
+
+See [multirate FLIP](../methods/multirate-flip.md) for the current accuracy
+checks and limitations.
+
+Run the deposited-mass unsplit control separately to check sensitivity to
+its own timestep. The output includes maximum speed and divergence.
+The arguments after the case are the number of steps per 1/120 s probe
+sample and the number of probe samples.
+
+```sh
+OMP_NUM_THREADS=1 ./build/headless-release/flip_multirate_wave --reference right 40 144 > build/f2-reference-right-40.csv
+```

@@ -1,4 +1,5 @@
 target_sources(flip_tests PRIVATE
+    deposited_mass_projection.cpp
     diagnostics.cpp
     grid.cpp
     numerical_limits.cpp

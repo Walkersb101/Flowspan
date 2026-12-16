@@ -14,3 +14,19 @@ if(FLIP_BUILD_MPI)
     set_tests_properties(mpi_split_wave PROPERTIES
         ENVIRONMENT "OMP_NUM_THREADS=1" PROCESSORS 2 TIMEOUT 120)
 endif()
+
+add_test(NAME multirate_wave_left COMMAND flip_multirate_wave left 2 3 1 1)
+add_test(NAME multirate_wave_right COMMAND flip_multirate_wave right 5 3 1 1)
+add_test(NAME multirate_wave_usage COMMAND flip_multirate_wave)
+add_test(NAME multirate_wave_invalid_case COMMAND flip_multirate_wave unknown 2 3 1 1)
+add_test(NAME multirate_wave_invalid_steps COMMAND flip_multirate_wave rest 0 3 1 1)
+add_test(NAME multirate_wave_invalid_tolerance COMMAND flip_multirate_wave rest 2 3 1 1 0)
+set_tests_properties(multirate_wave_left multirate_wave_right PROPERTIES
+    ENVIRONMENT "OMP_NUM_THREADS=1" TIMEOUT 180)
+set_tests_properties(multirate_wave_usage multirate_wave_invalid_case
+    multirate_wave_invalid_steps multirate_wave_invalid_tolerance PROPERTIES
+    WILL_FAIL TRUE TIMEOUT 15)
+add_test(NAME multirate_wave_reference COMMAND flip_multirate_wave --reference rest 2 1)
+set_tests_properties(multirate_wave_reference PROPERTIES
+    ENVIRONMENT "OMP_NUM_THREADS=1"
+    TIMEOUT 30)

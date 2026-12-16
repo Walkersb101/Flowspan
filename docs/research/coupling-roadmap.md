@@ -72,7 +72,27 @@ pressure exchanges, time waiting for neighbours, communication volume,
 peak memory per rank and end-to-end time. Test larger tanks before claiming
 speedup. Keep the ordinary headless build usable without MPI.
 
+## F1c. Define physical quantities for solver exchange
+
+Define SI quantities, a shared coordinate frame and clock, and a pressure
+datum. Distinguish instantaneous samples from integrated transfers. Test
+the mapping from scaled FLIP pressure across different timesteps, grid
+spacings and densities. Compatible peers may bypass SI conversion and exchange native buffers.
+Verify that F1 still matches the unsplit tank.
+See [interface quantities](../methods/interface-quantities.md).
+
 ## F2. Let each simulation choose its timestep
+
+The [in-process F2 implementation](../methods/multirate-flip.md) supports
+independent schedules, deposited-mass projection matching the unsplit control,
+common-gauge zero-flux coupling for fully wet and half-sealed domains, and
+configurable interface tolerances. The
+[wave verification](../verification/multirate-wave.md) records non-integer-ratio
+refinement, the column-maximum peak-error and stopping-tolerance analysis,
+fully wet multirate convergence, and performance measurements. In-process F2
+numerical checks are complete; multirate MPI transport remains open as the
+distributed validation step. See the [F2 overlap research](f2-overlap-coupling.md)
+for numerical precedents.
 
 Repeat F1 with A taking one step and B taking two per exchange window,
 then swap roles. Each solver chooses local steps up to the common end time.

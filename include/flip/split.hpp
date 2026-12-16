@@ -34,6 +34,7 @@ class LocalDomain {
   }
 
  private:
+  friend class MultirateSimulation;
   bool is_left;
   Simulation simulation;
   std::vector<float> scaled_pressure_scratch;

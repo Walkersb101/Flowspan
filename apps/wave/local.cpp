@@ -173,11 +173,11 @@ bool run(Case scenario, std::string_view name, std::ostream &csv) {
   check(passed, "max particle position difference", partition.position, 0);
   check(passed, "max particle velocity difference", partition.velocity, 0);
 
-  // F1 tolerances are fixed in grid/depth/wave units. The surface estimator
-  // has half-cell marker spacing. Allow half a cell of trace error and one
-  // cell of mean height drift. A two-cell travel time allows peak sampling
-  // error. Seam velocity and divergence limits resolve motion well below
-  // the wave velocity scale, even after multiplying divergence by a cell.
+  // Split-tank tolerances are fixed in grid/depth/wave units. The surface
+  // estimator has half-cell marker spacing. Allow half a cell of trace error
+  // and one cell of mean height drift. A two-cell travel time allows peak
+  // sampling error. Seam velocity and divergence limits resolve motion well
+  // below the wave velocity scale, even after multiplying divergence by a cell.
   const double wave_velocity = crest * speed / depth;
   check(passed, "max seam velocity mismatch", seam_error, 0);
   check(passed, "max split divergence", divergence, 2e-4);

@@ -110,3 +110,40 @@ References: [raylib](https://github.com/raysan5/raylib),
 [Catch2 CMake integration](https://github.com/catchorg/Catch2/blob/devel/docs/cmake-integration.md),
 [OpenMP parallel SIMD loops](https://www.openmp.org/spec-html/5.0/openmpsu67.html),
 [GCC OpenMP](https://gcc.gnu.org/onlinedocs/gcc/OpenMP.html).
+
+## Deposited-mass projection
+
+The independent wave reference projects in the metric defined by deposited
+face mass. The particle-to-grid transfer sums the interpolation weights
+$w_f$ on each face and divides the face momentum by $w_f$. The projection
+uses the same weights. For a wet cell, let $q$ be the pressure multiplier
+scaled for the stencil. Solve
+
+$$
+\sum_{f \in \partial c} \frac{q_{\mathrm{neighbor}(f)}-q_c}{w_f}
+= (\nabla_h\!\cdot u^*)_c .
+$$
+
+A wall supplies no term, and an air neighbour has zero multiplier. A face
+with zero deposited weight has unit mass for the projection and receives
+no contribution from particle sampling. The correction to a positive
+oriented interior face is $-h(q_+-q_-)/w_f$. This is the same coefficient
+used in the cell equation. Diagonally preconditioned conjugate gradients
+reduce the divergence residual in double precision. A fully wet box has
+a zero-mean pressure gauge, and failure to meet the residual tolerance
+reports an error. The stored pressure is $q h^2/(\Delta t\,\bar w)$, where
+$\bar w$ is the deposited mass per wet cell in units of marker mass.
+
+Grid-to-particle transfer samples the same positions used for deposition.
+Every sampled face with positive interpolation weight therefore has
+deposited support. The reference omits extrapolation during this transfer
+so a stencil cannot overwrite a participating face. The positions then
+advance ballistically as in the other unsplit step.
+
+The independent wave control and both F2 domains call the same pressure
+operator. The F2 call supplies the owned cell bounds and a prescribed
+normal velocity at the seam. F1 still uses the uniform metric in both
+solvers for its exact-match comparison. See
+[multirate FLIP](multirate-flip.md) for the seam equations and
+[reference resolution](../verification/reference-resolution.md) for the
+reference verification.

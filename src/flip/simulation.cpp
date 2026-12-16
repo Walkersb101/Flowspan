@@ -52,16 +52,23 @@ void Simulation::reset(const Scenario &scenario) {
   timings = {};
 }
 
-void Simulation::step(float dt) {
+void Simulation::step(float dt) { step(dt, false); }
+
+void Simulation::step_reference(float dt) { step(dt, true); }
+
+void Simulation::step(float dt, bool use_deposited_mass) {
   if (!std::isfinite(dt) || dt <= 0.0f)
     throw std::invalid_argument("Time step must be finite and positive");
   if (!(flip_ratio >= 0 && flip_ratio <= 1))
     throw std::invalid_argument("FLIP ratio must be between zero and one");
 
   double start = omp_get_wtime();
-  transfer_particles_to_grid(true);
+  transfer_particles_to_grid(!use_deposited_mass);
   grid.enforce_walls();
-  grid.extrapolate_from_stencils();
+  // In the matching-mass path, every face sampled by a marker has a
+  // deposited weight at that marker's unchanged position. Extrapolation
+  // can overwrite a participating face and break transfer adjointness.
+  if (!use_deposited_mass) grid.extrapolate_from_stencils();
   grid.previous.u.values = grid.velocity.u.values;
   grid.previous.v.values = grid.velocity.v.values;
   grid.previous.w.values = grid.velocity.w.values;
@@ -72,11 +79,14 @@ void Simulation::step(float dt) {
   timings.gravity_ms = (omp_get_wtime() - start) * 1000;
 
   start = omp_get_wtime();
-  grid.project(dt);
+  if (use_deposited_mass)
+    grid.project_with_deposited_mass(dt);
+  else
+    grid.project(dt);
   timings.projection_ms = (omp_get_wtime() - start) * 1000;
 
   start = omp_get_wtime();
-  grid.extrapolate_from_stencils();
+  if (!use_deposited_mass) grid.extrapolate_from_stencils();
   transfer_grid_to_particles(flip_ratio);
   timings.grid_to_particle_ms = (omp_get_wtime() - start) * 1000;
 

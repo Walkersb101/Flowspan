@@ -3,6 +3,7 @@ add_library(flip_core
     transfer.cpp
     extrapolation.cpp
     projection.cpp
+    deposited_mass_projection.cpp
     piston_projection.cpp
 )
 target_link_libraries(flip_core PUBLIC sim OpenMP::OpenMP_CXX)
@@ -10,6 +11,9 @@ target_link_libraries(flip_core PUBLIC sim OpenMP::OpenMP_CXX)
 add_library(flip_split
     split/halo.cpp
     split/local_domain.cpp
+    split/seam_projection.cpp
+    split/timed_markers.cpp
+    split/multirate.cpp
     split/markers.cpp
     split/projection.cpp
     split/split_simulation.cpp

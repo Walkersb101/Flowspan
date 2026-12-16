@@ -1,0 +1,15 @@
+#pragma once
+
+#include "flip/simulation.hpp"
+
+namespace flip {
+
+// Prescribed normal velocities at the two x boundaries are read from u.
+// The projection updates only faces owned by cells in [begin, end).
+// When warm_start is true, grid.pressure supplies an initial kinematic
+// pressure guess for the CG solve.
+bool project_deposited_mass(MacGrid &grid, float dt, int begin, int end,
+                            double reference_mass, bool warm_start = false);
+double projection_face_mass(float deposited_weight);
+
+}  // namespace flip
