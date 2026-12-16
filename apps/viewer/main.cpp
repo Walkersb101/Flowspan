@@ -78,7 +78,7 @@ void draw_transformed_box(const sim::Lattice3D &lat,
 std::unique_ptr<flip::ChimeraSimulation> make_chimera_scene() {
   constexpr float h = 0.05f;
   flip::ChimeraDomainSpec bottom{
-      sim::Lattice3D(32, 8, 8, h),
+      sim::Lattice3D(32, 16, 8, h),
       sim::RigidTransform3D::identity(),
       2,
   };
