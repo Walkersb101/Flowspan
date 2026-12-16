@@ -57,7 +57,7 @@ void LocalDomain::step(float dt, Exchange &transport) {
   grid.enforce_walls();
   exchange_velocity(grid, is_left, exchange);
 
-  LocalProjection projection(grid, is_left);
+  LocalProjection projection(grid, is_left, scaled_pressure_scratch);
   const auto projected = projection.solve(dt, exchange);
   const double mismatch = exchange_velocity(grid, is_left, exchange);
   const double divergence = projection.max_divergence();

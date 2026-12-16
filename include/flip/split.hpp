@@ -36,6 +36,7 @@ class LocalDomain {
  private:
   bool is_left;
   Simulation simulation;
+  std::vector<float> scaled_pressure_scratch;
   std::vector<std::uint64_t> particle_ids;
   std::uint64_t step_index = 0;
   int last_exchanges = 0;

@@ -23,6 +23,7 @@ struct MacGrid {
   sim::StaggeredFaces velocity{cells};
   sim::StaggeredFaces previous{cells};
   sim::StaggeredFaces weight{cells};
+  // Kinematic pressure after free-surface projection.
   Field3D pressure{cells};
   Field3D divergence{cells};
   // Cell markers use the same x-fastest indexing as pressure.
@@ -37,8 +38,10 @@ struct MacGrid {
   void project(float dt);
   // Pressure projection for a fully wetted chamber; positions in x are
   // reconstructed from the prescribed piston and outlet for this step.
-  PistonProjectionResult project(double dt, const PistonBoundary &boundary) {
-    return project_piston_chamber(dt, boundary, velocity, pressure, divergence);
+  PistonProjectionResult project(double dt, const PistonBoundary &boundary,
+                                 Field3D &pressure_pa) {
+    return project_piston_chamber(dt, boundary, velocity, pressure_pa,
+                                  divergence);
   }
 
  private:

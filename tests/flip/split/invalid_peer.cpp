@@ -159,7 +159,8 @@ TEST_CASE("Split projection rejects nonfinite local and peer sources",
                                               : grid.pressure.index(1, 1, 1)] =
         flip::CellType::fluid;
     if (local_fault) grid.velocity.u(2, 1, 1) = not_a_number;
-    LocalProjection projection(grid, true);
+    std::vector<float> scaled_pressure_scratch;
+    LocalProjection projection(grid, true, scaled_pressure_scratch);
     ControlledPeer peer;
     peer.inject = [local_fault](Stage stage, auto &payload) {
       if (stage == Stage::convergence)
@@ -179,7 +180,8 @@ TEST_CASE("Split projection rejects a nonfinite peer residual",
                                             : grid.pressure.index(1, 1, 1)] =
       flip::CellType::fluid;
   grid.velocity.u(2, 1, 1) = 1;
-  LocalProjection projection(grid, true);
+  std::vector<float> scaled_pressure_scratch;
+  LocalProjection projection(grid, true, scaled_pressure_scratch);
   ControlledPeer peer;
   bool residual_requested = false;
   peer.inject = [&](Stage stage, auto &payload) {

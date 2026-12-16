@@ -16,7 +16,8 @@ struct ProjectionResult {
 
 class LocalProjection {
  public:
-  LocalProjection(MacGrid &grid, bool left);
+  LocalProjection(MacGrid &grid, bool left,
+                  std::vector<float> &scaled_pressure_scratch);
 
   ProjectionResult solve(float dt, sim::sync::StepExchange &exchange);
 
@@ -52,11 +53,11 @@ class LocalProjection {
   MacGrid &grid;
   bool left_side;
   int begin, end, seam_cell, ghost_cell, grid_offset;
-  // Pressure in dt * physical pressure / h², with fixed source and masks
-  // for the lifetime of this timestep's projection.
-  std::vector<float> wide_pressure, wide_source;
+  // Scaled kinematic pressure dt * (P / density) / h², with fixed source and
+  // masks for the lifetime of this timestep's projection.
+  std::vector<float> wide_source;
   std::vector<CellType> wide_masks;
-  std::vector<float> &p, &source;
+  std::vector<float> &scaled_pressure, &source;
   std::vector<CellType> &masks;
   float initial_residual = 0;
   std::array<std::vector<Stencil>, 2> active;

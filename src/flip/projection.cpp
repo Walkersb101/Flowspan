@@ -4,6 +4,7 @@
 #include <cmath>
 #include <stdexcept>
 
+#include "flip/pressure.hpp"
 #include "free_surface_projection.hpp"
 
 namespace flip {
@@ -126,7 +127,7 @@ void MacGrid::project(float dt) {
       const int cell = stencil_at(index).cell;
       divergence.values[cell] =
           cell_divergence(cell % n, cell / n % n, cell / (n * n));
-      p[cell] = (p[cell] * (spacing * spacing)) / dt;
+      p[cell] = kinematic_pressure_from_scaled(p[cell], spacing, dt);
     }
   }
 }

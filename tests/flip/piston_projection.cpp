@@ -119,11 +119,14 @@ TEST_CASE("Prescribed piston pressure and force converge under refinement",
 TEST_CASE("The MAC chamber applies outlet pressure even at zero divergence",
           "[piston][projection]") {
   flip::MacGrid grid;
-  const auto result = grid.project(0.01, {0.125, 0, 1.5, 3});
+  sim::Field3D pressure_pa(grid.cells);
+  const auto result = grid.project(0.01, {0.125, 0, 1.5, 3}, pressure_pa);
   CHECK(result.force_x_newtons == -3);
   CHECK(result.relative_volume_flux_m3_per_s == 0);
-  CHECK(std::ranges::all_of(grid.pressure.values,
+  CHECK(std::ranges::all_of(pressure_pa.values,
                             [](float pressure) { return pressure == 3; }));
+  CHECK(std::ranges::all_of(grid.pressure.values,
+                            [](float pressure) { return pressure == 0; }));
 }
 
 TEST_CASE(

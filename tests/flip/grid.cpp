@@ -6,6 +6,7 @@
 #include <stdexcept>
 #include <vector>
 
+#include "flip/pressure.hpp"
 #include "flip/simulation.hpp"
 
 TEST_CASE("Fields use x-fastest indexing", "[grid]") {
@@ -158,4 +159,13 @@ TEST_CASE("Grid velocities extrapolate into nearby unweighted faces",
   grid.velocity.u(9, 9, 9) = 0;
   grid.extrapolate();
   REQUIRE(grid.velocity.u(9, 9, 9) == 0);
+}
+
+TEST_CASE("Kinematic pressure has the same scale across projections",
+          "[grid][projection]") {
+  // A kinematic pressure of 8 m²/s² gives q = 4, 2, and 16 s⁻¹
+  // for these timestep and spacing pairs.
+  CHECK(flip::kinematic_pressure_from_scaled(4, 0.25f, 0.03125f) == 8);
+  CHECK(flip::kinematic_pressure_from_scaled(2, 0.25f, 0.015625f) == 8);
+  CHECK(flip::kinematic_pressure_from_scaled(16, 0.125f, 0.03125f) == 8);
 }

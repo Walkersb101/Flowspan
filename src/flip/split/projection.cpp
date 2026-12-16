@@ -19,7 +19,8 @@ static_assert(pressure_batch > 0 &&
 static_assert(free_surface::max_sweeps % free_surface::residual_interval == 0);
 static_assert(color_steps <= half);
 
-LocalProjection::LocalProjection(MacGrid &grid, bool left)
+LocalProjection::LocalProjection(MacGrid &grid, bool left,
+                                 std::vector<float> &scaled_pressure_scratch)
     : grid(grid),
       left_side(left),
       begin(left ? 0 : color_steps),
@@ -27,12 +28,12 @@ LocalProjection::LocalProjection(MacGrid &grid, bool left)
       seam_cell(left ? end - 1 : begin),
       ghost_cell(left ? end : begin - 1),
       grid_offset(left ? 0 : color_steps - halo),
-      p(pressure_batch == 1 ? grid.pressure.values : wide_pressure),
+      scaled_pressure(scaled_pressure_scratch),
       source(pressure_batch == 1 ? grid.divergence.values : wide_source),
       masks(pressure_batch == 1 ? grid.cell_types : wide_masks) {
+  const int size = pressure_width * n * n;
+  scaled_pressure.assign(size, 0.0f);
   if constexpr (pressure_batch > 1) {
-    const int size = pressure_width * n * n;
-    p.resize(size);
     source.resize(size);
     masks.resize(size, CellType::air);
     // Seam diagnostics also use the mask when projection is skipped.
@@ -77,7 +78,8 @@ ProjectionResult LocalProjection::solve(float dt, StepExchange &exchange) {
 
     const auto relax = [&](const std::vector<Stencil> &cells) {
       for (const auto &stencil : cells)
-        p[stencil.cell] += correction[stencil.diagonal] * error(stencil);
+        scaled_pressure[stencil.cell] +=
+            correction[stencil.diagonal] * error(stencil);
     };
     for (int sweep = pressure_batch; sweep <= max_sweeps;
          sweep += pressure_batch) {
@@ -91,7 +93,8 @@ ProjectionResult LocalProjection::solve(float dt, StepExchange &exchange) {
       }
       // Refresh the seam for residuals and velocity correction, and
       // supply the old centers and neighbors for the next batch.
-      exchange_samples(p, owned_pressure, ghost_pressure, exchange);
+      exchange_samples(scaled_pressure, owned_pressure, ghost_pressure,
+                       exchange);
       ++result.exchanges;
       if (sweep % residual_interval == 0) {
         float residual = 0;
@@ -121,7 +124,8 @@ ProjectionResult LocalProjection::solve(float dt, StepExchange &exchange) {
         // domain receives the positive x impulse at unit density.
         if (wet(local) && wet(remote))
           result.impulse +=
-              0.5 * (double(p[local]) + p[remote]) * h * h * h * h;
+              0.5 * (double(scaled_pressure[local]) + scaled_pressure[remote]) *
+              h * h * h * h;
       }
   }
   return result;
@@ -154,8 +158,8 @@ bool LocalProjection::wet(int cell) const {
 }
 
 float LocalProjection::error(const Stencil &stencil) const {
-  return free_surface::pressure_error(p, stencil.cell, stencil.neighbors,
-                                      source[stencil.cell]);
+  return free_surface::pressure_error(scaled_pressure, stencil.cell,
+                                      stencil.neighbors, source[stencil.cell]);
 }
 
 int LocalProjection::color(int i, int j, int k) const {
@@ -260,14 +264,18 @@ void LocalProjection::apply_velocity_correction() {
       const auto &[left, right, bottom, top, back, front] = stencil.neighbors;
       // The right domain independently predicts the seam velocity
       // for comparison before the left owner's value replaces it.
-      if (left != cell) u(i, j, k) -= h * (p[cell] - p[left]);
-      if (bottom != cell) v(i, j, k) -= h * (p[cell] - p[bottom]);
-      if (back != cell) w(i, j, k) -= h * (p[cell] - p[back]);
+      if (left != cell)
+        u(i, j, k) -= h * (scaled_pressure[cell] - scaled_pressure[left]);
+      if (bottom != cell)
+        v(i, j, k) -= h * (scaled_pressure[cell] - scaled_pressure[bottom]);
+      if (back != cell)
+        w(i, j, k) -= h * (scaled_pressure[cell] - scaled_pressure[back]);
       if (right != cell && !wet(right))
-        u(i + 1, j, k) -= h * (p[right] - p[cell]);
-      if (top != cell && !wet(top)) v(i, j + 1, k) -= h * (p[top] - p[cell]);
+        u(i + 1, j, k) -= h * (scaled_pressure[right] - scaled_pressure[cell]);
+      if (top != cell && !wet(top))
+        v(i, j + 1, k) -= h * (scaled_pressure[top] - scaled_pressure[cell]);
       if (front != cell && !wet(front))
-        w(i, j, k + 1) -= h * (p[front] - p[cell]);
+        w(i, j, k + 1) -= h * (scaled_pressure[front] - scaled_pressure[cell]);
     }
 
   // At a wet right seam cell, its negative face belongs to the left
@@ -277,7 +285,8 @@ void LocalProjection::apply_velocity_correction() {
       for (int j = 0; j < n; ++j) {
         const int remote = index(ghost_cell, j, k);
         if (wet(remote))
-          u(end - grid_offset, j, k) -= h * (p[remote] - p[remote - 1]);
+          u(end - grid_offset, j, k) -=
+              h * (scaled_pressure[remote] - scaled_pressure[remote - 1]);
       }
 }
 
