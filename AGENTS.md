@@ -4,9 +4,11 @@
 
 Mathematical clarity and simplicity come first. Write the solver so a reader
 can trace each implementation step back to the equation or numerical method.
-Use names that identify physical quantities and numerical stages. Keep roadmap
-milestone labels (such as F1 or F2) in planning documents, never in source
-filenames, symbols, error messages, or test tags. Document units, grid
+Use names that identify physical quantities and numerical stages. Define
+physical, geometric, and solver-tuning thresholds as named `constexpr`
+constants with clear context rather than scattering magic numbers in code. Keep
+roadmap milestone labels (such as F1 or F2) in planning documents, never in
+source filenames, symbols, error messages, or test tags. Document units, grid
 locations, sign conventions, and boundary conditions where they matter.
 
 Prefer significantly more readable code that the compiler can optimize. Use
