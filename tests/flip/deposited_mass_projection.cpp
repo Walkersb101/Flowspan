@@ -67,3 +67,61 @@ TEST_CASE("Deposited-mass projection does not amplify frozen marker energy",
   CHECK(energy() <= initial);
   CHECK(sim.diagnostics().max_abs_divergence < 1e-4f);
 }
+
+TEST_CASE(
+    "Ghost-fluid free-surface projection improves non-cell-aligned hydrostatic "
+    "pressure",
+    "[projection][reference]") {
+  constexpr float h = flip::MacGrid::spacing;
+  constexpr float H = 0.265f;  // 8.48 * h (non-cell-aligned on 32^3)
+  constexpr float dt = 1.0f / 240;
+  constexpr double g = 9.81;
+
+  flip::Scenario pool;
+  pool.origin = {0, 0, 0};
+  pool.size = {1, H, 1};
+  pool.samples = {64, 17, 64};
+  pool.velocity = {};
+
+  flip::Simulation ghost_sim;
+  ghost_sim.reset(pool);
+  ghost_sim.step(dt);
+
+  // Compare against staircase p = 0 (phi cleared so theta = 1 everywhere).
+  flip::Simulation staircase_sim;
+  staircase_sim.reset(pool);
+  staircase_sim.transfer_particles_to_grid();
+  staircase_sim.grid.enforce_walls();
+  for (int k = 0; k < flip::MacGrid::resolution; ++k)
+    for (int j = 1; j < flip::MacGrid::resolution; ++j)
+      for (int i = 0; i < flip::MacGrid::resolution; ++i) {
+        const auto cell = staircase_sim.grid.pressure.index(i, j, k);
+        if (staircase_sim.grid.cell_types[cell] == flip::CellType::fluid ||
+            staircase_sim.grid.cell_types[cell - flip::MacGrid::resolution] ==
+                flip::CellType::fluid)
+          staircase_sim.grid.velocity.v(i, j, k) -= 9.81f * dt;
+      }
+  std::ranges::fill(staircase_sim.grid.phi.values, 3.0f * h);
+  staircase_sim.grid.project(dt);
+
+  double ghost_max_error = 0;
+  double staircase_max_error = 0;
+  const int cx = flip::MacGrid::resolution / 2;
+  const int cz = flip::MacGrid::resolution / 2;
+  for (int j = 0; j < flip::MacGrid::resolution; ++j) {
+    const auto cell = ghost_sim.grid.pressure.index(cx, j, cz);
+    if (ghost_sim.grid.cell_types[cell] != flip::CellType::fluid) continue;
+    const double y = (j + 0.5) * h;
+    const double analytical = std::max(0.0, g * (double(H) - y));
+    ghost_max_error = std::max(
+        ghost_max_error,
+        std::abs(double(ghost_sim.grid.pressure(cx, j, cz)) - analytical));
+    staircase_max_error = std::max(
+        staircase_max_error,
+        std::abs(double(staircase_sim.grid.pressure(cx, j, cz)) - analytical));
+  }
+  CHECK(ghost_max_error < staircase_max_error);
+  CHECK(ghost_max_error < 0.15);
+  CHECK(ghost_sim.grid.pressure(cx, 8, cz) <
+        staircase_sim.grid.pressure(cx, 8, cz));
+}

@@ -41,6 +41,7 @@ LocalProjection::LocalProjection(MacGrid &grid, bool left)
       seam_ghost_index(n * n, -1) {
   const auto &cells = grid.cells;
   const auto &weight = grid.weight;
+  const auto &phi = grid.phi.values;
   const auto &cell_types = grid.cell_types;
   const int nx = cells.nx, ny = cells.ny, nz = cells.nz, plane = nx * ny;
   const auto inverse_mass = [](float deposited) {
@@ -83,7 +84,7 @@ LocalProjection::LocalProjection(MacGrid &grid, bool left)
     const auto cell = (k * ny + j) * nx + i;
     const int global_i = left_side ? i : i - halo + half;
     const std::array offsets{-1, 1, -nx, nx, -plane, plane};
-    const std::array coefficients{
+    std::array coefficients{
         global_i > 0 ? inverse_mass(weight.u(i, j, k)) : 0.,
         global_i + 1 < n ? inverse_mass(weight.u(i + 1, j, k)) : 0.,
         j > 0 ? inverse_mass(weight.v(i, j, k)) : 0.,
@@ -93,9 +94,18 @@ LocalProjection::LocalProjection(MacGrid &grid, bool left)
     };
     CellEquation equation;
     for (int face = 0; face < 6; ++face) {
-      const int neighbor =
-          coefficients[face] ? index[cell + offsets[face]] : -1;
-      equation.neighbor[face] = neighbor < 0 ? sentinel : neighbor;
+      if (coefficients[face] == 0.) {
+        equation.neighbor[face] = sentinel;
+        continue;
+      }
+      const auto neighbor_cell = cell + offsets[face];
+      const int neighbor = index[neighbor_cell];
+      if (neighbor < 0) {
+        coefficients[face] /= ghost_fluid_theta(phi[cell], phi[neighbor_cell]);
+        equation.neighbor[face] = sentinel;
+      } else {
+        equation.neighbor[face] = neighbor;
+      }
     }
     equation.inverse_mass = coefficients;
     equation.diagonal =
@@ -357,7 +367,13 @@ void LocalProjection::apply_velocity_correction(const std::vector<double> &q) {
         if (remote < 0) continue;
         const int local = seam_local_index[flat];
         const double q_left = local >= 0 ? q[local] : 0.0;
-        const double inv_m = inverse_mass(weight.u(seam_face, j, k));
+        double inv_m = inverse_mass(weight.u(seam_face, j, k));
+        if (local < 0) {
+          const auto remote_cell = grid.pressure.index(ghost_cell, j, k);
+          const auto local_cell = grid.pressure.index(seam_cell, j, k);
+          inv_m /= ghost_fluid_theta(grid.phi.values[remote_cell],
+                                     grid.phi.values[local_cell]);
+        }
         u(seam_face, j, k) -=
             static_cast<float>(h * inv_m * (q[remote] - q_left));
       }

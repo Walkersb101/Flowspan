@@ -23,6 +23,18 @@ void exchange_masks(MacGrid &grid, bool left, StepExchange &exchange) {
     grid.cell_types[grid.pressure.index(i, j, k)] =
         peer[index++] ? CellType::fluid : CellType::air;
   });
+
+  std::vector<float> local_phi, peer_phi;
+  local_phi.reserve(halo * n * n);
+  visit_columns(
+      left ? half - halo : halo, halo, grid.cells,
+      [&](int i, int j, int k) { local_phi.push_back(grid.phi(i, j, k)); });
+  exchange.swap(Stage::velocity, std::span<const float>{local_phi}, peer_phi,
+                local_phi.size());
+  index = 0;
+  visit_columns(left ? half : 0, halo, grid.cells, [&](int i, int j, int k) {
+    grid.phi(i, j, k) = peer_phi[index++];
+  });
 }
 
 // The left domain owns the shared u face. Send owner columns, including

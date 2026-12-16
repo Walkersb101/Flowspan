@@ -29,6 +29,17 @@ double projection_face_mass(float deposited_weight) {
   return deposited_weight > 0 ? deposited_weight : 1.;
 }
 
+// Fractional fluid distance theta in [ghost_fluid_theta_min, 1] across a
+// wet-to-air face between a fluid cell (phi_fluid < 0) and an air neighbor
+// (phi_air >= 0). Falls back to 1.0 when no signed distance field is present.
+double ghost_fluid_theta(float phi_fluid, float phi_air) {
+  if (!(phi_fluid < 0.0f && phi_air >= 0.0f)) return 1.0;
+  const double denominator = double(phi_air) - double(phi_fluid);
+  if (!(denominator > 0.0)) return 1.0;
+  return std::clamp(-double(phi_fluid) / denominator, ghost_fluid_theta_min,
+                    1.0);
+}
+
 bool project_deposited_mass(MacGrid &grid, float dt, int begin, int end,
                             double reference_mass, bool warm_start) {
   assert(dt > 0 && std::isfinite(dt));
@@ -39,6 +50,7 @@ bool project_deposited_mass(MacGrid &grid, float dt, int begin, int end,
   auto &divergence = grid.divergence;
   const auto &cells = grid.cells;
   const auto &weight = grid.weight;
+  const auto &phi = grid.phi.values;
   const auto &cell_types = grid.cell_types;
   const int nx = cells.nx, ny = cells.ny, nz = cells.nz, plane = nx * ny;
   const auto inverse_mass = [](float deposited) {
@@ -72,7 +84,7 @@ bool project_deposited_mass(MacGrid &grid, float dt, int begin, int end,
   for (const auto [i, j, k] : wet) {
     const auto cell = (k * ny + j) * nx + i;
     const std::array offsets{-1, 1, -nx, nx, -plane, plane};
-    const std::array coefficients{
+    std::array coefficients{
         i > begin ? inverse_mass(weight.u(i, j, k)) : 0.,
         i + 1 < end ? inverse_mass(weight.u(i + 1, j, k)) : 0.,
         j > 0 ? inverse_mass(weight.v(i, j, k)) : 0.,
@@ -82,9 +94,18 @@ bool project_deposited_mass(MacGrid &grid, float dt, int begin, int end,
     };
     CellEquation equation;
     for (int face = 0; face < 6; ++face) {
-      const int neighbor =
-          coefficients[face] ? index[cell + offsets[face]] : -1;
-      equation.neighbor[face] = neighbor < 0 ? sentinel : neighbor;
+      if (coefficients[face] == 0.) {
+        equation.neighbor[face] = sentinel;
+        continue;
+      }
+      const auto neighbor_cell = cell + offsets[face];
+      const int neighbor = index[neighbor_cell];
+      if (neighbor < 0) {
+        coefficients[face] /= ghost_fluid_theta(phi[cell], phi[neighbor_cell]);
+        equation.neighbor[face] = sentinel;
+      } else {
+        equation.neighbor[face] = neighbor;
+      }
     }
     equation.inverse_mass = coefficients;
     equation.diagonal =
