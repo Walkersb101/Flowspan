@@ -10,21 +10,27 @@ namespace {
 
 using namespace flip::split_detail;
 
-double streamfunction(int i, int j) {
-  return std::sin(std::numbers::pi * i / n) *
-         std::sin(std::numbers::pi * j / n);
+constexpr int n = flip::MacGrid::resolution;
+constexpr int half = n / 2;
+constexpr float h = flip::MacGrid::spacing;
+
+double streamfunction(int i, int j, int res = n) {
+  return std::sin(std::numbers::pi * i / res) *
+         std::sin(std::numbers::pi * j / res);
 }
 
-double exact_u(int i, int j) {
-  return (streamfunction(i, j + 1) - streamfunction(i, j)) / h;
+double exact_u(int i, int j, int res = n) {
+  const double spacing = 1.0 / res;
+  return (streamfunction(i, j + 1, res) - streamfunction(i, j, res)) / spacing;
 }
 
-double exact_v(int i, int j) {
-  return -(streamfunction(i + 1, j) - streamfunction(i, j)) / h;
+double exact_v(int i, int j, int res = n) {
+  const double spacing = 1.0 / res;
+  return -(streamfunction(i + 1, j, res) - streamfunction(i, j, res)) / spacing;
 }
 
-double exact_pressure(int i) {
-  const double x = (i + 0.5) * h;
+double exact_pressure(int i, int res = n) {
+  const double x = (i + 0.5) / res;
   return x * x;
 }
 
@@ -234,5 +240,43 @@ TEST_CASE("Sealed seam projection aligns gauges with the unsplit solver",
           max_pressure_error, std::abs(shifted - global.pressure(i, j, k)));
     }
     CHECK(max_pressure_error < 1e-4);
+  }
+}
+
+TEST_CASE("Seam projection works at non-default resolutions",
+          "[split][multirate]") {
+  for (int res : {16, 24}) {
+    CAPTURE(res);
+    const int half_res = res / 2;
+    const double h_res = 1.0 / res;
+    std::vector<float> seam(std::size_t(res) * res, 0.0f);
+    for (int k = 0; k < res; ++k)
+      for (int j = 0; j < res; ++j)
+        seam[k * res + j] = static_cast<float>(exact_u(half_res, j, res));
+
+    for (bool left : {true, false}) {
+      flip::MacGrid grid(res);
+      constexpr float dt = 0.005f;
+      std::ranges::fill(grid.cell_types, flip::CellType::fluid);
+      for (auto [i, j, k] : grid.velocity.u.cells()) {
+        const double gradient =
+            i == 0 || i == res
+                ? 0
+                : (exact_pressure(i, res) - exact_pressure(i - 1, res)) / h_res;
+        const float mass = 0.5f + 0.1f * j;
+        grid.weight.u(i, j, k) = mass;
+        grid.velocity.u(i, j, k) =
+            static_cast<float>(exact_u(i, j, res) + dt * gradient / mass);
+      }
+      for (auto [i, j, k] : grid.velocity.v.cells())
+        grid.velocity.v(i, j, k) = static_cast<float>(exact_v(i, j, res));
+      grid.enforce_walls();
+      const auto result = project_with_seam_velocity(grid, left, dt, seam);
+      REQUIRE(result.converged);
+      CHECK(result.sealed);
+      CHECK(result.specific_pressure.size() == std::size_t(res) * res);
+      CHECK(result.wet.size() == std::size_t(res) * res);
+      CHECK(result.max_divergence < 5e-5);
+    }
   }
 }

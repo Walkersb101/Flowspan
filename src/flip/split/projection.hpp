@@ -36,6 +36,8 @@ class LocalProjection {
 
   MacGrid &grid;
   bool left_side;
+  int n, half;
+  float h;
   int begin, end, seam_cell, ghost_cell, seam_face;
   std::vector<std::array<int, 3>> wet;
   std::vector<CellEquation> equations;

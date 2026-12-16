@@ -133,18 +133,17 @@ TEST_CASE("Multirate FLIP projects both orders of a noninteger ratio",
 TEST_CASE("Rejected multirate window preserves accepted marker ownership",
           "[multirate]") {
   constexpr double window = 1.0 / 128;
-  auto initial = pool(0);
+  auto initial = pool(0.05f);
   const auto i = initial.size();
-  initial.resize(i + 2);
-  initial.x[i] = initial.x[i + 1] = 0.4999999f;
-  initial.y[i] = initial.y[i + 1] = 0.015625f;
-  initial.z[i] = initial.z[i + 1] = 0.015625f;
-  initial.vx[i] = 0.02f;
-  initial.vx[i + 1] = -0.02f;
+  initial.resize(i + 1);
+  initial.x[i] = 0.4999999f;
+  initial.y[i] = 0.015625f;
+  initial.z[i] = 0.015625f;
+  initial.vx[i] = 0.05f;
   flip::MultirateSimulation retry, clean;
   retry.reset(initial);
   clean.reset(initial);
-  const auto result = retry.advance(window, window / 2, window / 3, 1, 1e-12);
+  const auto result = retry.advance(window, window / 2, window / 3, 2, 1e-12);
   REQUIRE_FALSE(result.accepted);
   REQUIRE(result.crossings > 0);
   REQUIRE(retry.time_seconds() == 0);
@@ -322,4 +321,62 @@ TEST_CASE(
   const double coarse = run(6e-3);
   const double tight = run(3e-4);
   CHECK(tight < coarse * 0.25);
+}
+
+TEST_CASE("Multirate FLIP supports non-default grid resolutions",
+          "[multirate]") {
+  REQUIRE_THROWS_AS(flip::MultirateSimulation(6), std::invalid_argument);
+  REQUIRE_THROWS_AS(flip::MultirateSimulation(15), std::invalid_argument);
+
+  constexpr double window = 1.0 / 120;
+  for (int resolution : {16, 24}) {
+    CAPTURE(resolution);
+    flip::Scenario pool_scenario;
+    pool_scenario.origin = {0, 0, 0};
+    pool_scenario.size = {1, 0.25f, 1};
+    pool_scenario.samples = {resolution, resolution / 4, resolution};
+    pool_scenario.velocity = {0.1f, 0, 0};
+    flip::Simulation seed(resolution);
+    seed.reset(pool_scenario);
+
+    flip::MultirateSimulation multi(resolution);
+    multi.reset(seed.particles);
+    const auto free_surface = multi.advance(window, window / 2, window / 3);
+    REQUIRE(free_surface.accepted);
+    CHECK(free_surface.max_divergence < 1e-4);
+    CHECK(free_surface.volume_mismatch_m3 < 1e-10);
+    CHECK(multi.domain(true).resolution() == resolution);
+    CHECK(multi.domain(false).resolution() == resolution);
+
+    // Sealed domain at the same non-default resolution.
+    flip::Scenario full_scenario;
+    full_scenario.origin = {0, 0, 0};
+    full_scenario.size = {1, 1, 1};
+    full_scenario.samples = {resolution, resolution, resolution};
+    seed.reset(full_scenario);
+    auto sealed_particles = seed.particles;
+    for (std::size_t i = 0; i < sealed_particles.size(); ++i) {
+      const double x = sealed_particles.x[i], y = sealed_particles.y[i];
+      sealed_particles.vx[i] =
+          static_cast<float>(0.3 * std::sin(std::numbers::pi * x) *
+                             std::cos(std::numbers::pi * y));
+      sealed_particles.vy[i] =
+          static_cast<float>(-0.3 * std::cos(std::numbers::pi * x) *
+                             std::sin(std::numbers::pi * y));
+    }
+
+    flip::Simulation reference(resolution);
+    reference.particles = sealed_particles;
+    reference.flip_ratio =
+        flip::timestep_flip_ratio(0.95f, static_cast<float>(window));
+    reference.step(static_cast<float>(window));
+
+    flip::MultirateSimulation sealed_sim(resolution);
+    sealed_sim.reset(sealed_particles);
+    const auto eq = sealed_sim.advance(window, window, window, 48, 5e-4);
+    REQUIRE(eq.accepted);
+    CHECK(eq.max_divergence < 1e-4);
+    CHECK(std::abs(eq.volume_m3) < 1e-12);
+    CHECK(max_marker_position_error(sealed_sim, reference.particles) < 5e-5);
+  }
 }

@@ -44,8 +44,40 @@ TEST_CASE("Gravity updates velocity before advection", "[simulation]") {
   simulation.step(dt);
   REQUIRE_THAT(simulation.particles.vy[0],
                Catch::Matchers::WithinAbs(-9.81f * dt, 1e-6));
+  // RK4 samples the grid velocity at sub-step positions, which approaches the
+  // zero-velocity air face below an isolated marker.
   REQUIRE_THAT(simulation.particles.y[0],
-               Catch::Matchers::WithinAbs(y0 - 9.81f * dt * dt, 1e-6));
+               Catch::Matchers::WithinAbs(y0 - 9.81f * dt * dt, 2e-5));
+}
+
+TEST_CASE("RK4 grid advection preserves circular streamlines", "[simulation]") {
+  flip::Simulation simulation;
+  const float h = simulation.grid.cells.spacing;
+  for (auto [i, j, k] : simulation.grid.velocity.u.cells()) {
+    const float y = (j + 0.5f) * h;
+    simulation.grid.velocity.u(i, j, k) = -(y - 0.5f);
+  }
+  for (auto [i, j, k] : simulation.grid.velocity.v.cells()) {
+    const float x = (i + 0.5f) * h;
+    simulation.grid.velocity.v(i, j, k) = x - 0.5f;
+  }
+  simulation.particles.resize(1);
+  simulation.particles.x[0] = 0.7f;
+  simulation.particles.y[0] = 0.5f;
+  simulation.particles.z[0] = 0.5f;
+
+  // One quarter revolution (pi/2 radians) in 16 steps of an angular-velocity-1
+  // rigid rotation; forward Euler drifts outward by > 1e-2, while RK4 stays on
+  // the exact radius 0.2.
+  constexpr int steps = 16;
+  constexpr float dt = 1.57079632679f / steps;
+  for (int step = 0; step < steps; ++step) simulation.advect_particles(dt);
+  const float dx = simulation.particles.x[0] - 0.5f;
+  const float dy = simulation.particles.y[0] - 0.5f;
+  const float radius = std::sqrt(dx * dx + dy * dy);
+  CHECK_THAT(radius, Catch::Matchers::WithinAbs(0.2f, 1e-5));
+  CHECK_THAT(simulation.particles.x[0], Catch::Matchers::WithinAbs(0.5f, 1e-4));
+  CHECK_THAT(simulation.particles.y[0], Catch::Matchers::WithinAbs(0.7f, 1e-4));
 }
 
 TEST_CASE("One and four threads give identical results within box bounds",
@@ -170,4 +202,41 @@ TEST_CASE("Custom blocks retain their starting conditions across resets",
   block.origin[0] = 0.1f;
   REQUIRE_THROWS_AS(simulation.reset(block), std::invalid_argument);
   REQUIRE(simulation.scenario().count() == 8);
+}
+
+TEST_CASE("Simulation supports runtime-configurable grid resolutions",
+          "[simulation]") {
+  REQUIRE_THROWS_AS(flip::MacGrid(6), std::invalid_argument);
+  REQUIRE_THROWS_AS(flip::MacGrid(9), std::invalid_argument);
+  REQUIRE_THROWS_AS(flip::Simulation(6), std::invalid_argument);
+  REQUIRE_THROWS_AS(flip::Simulation(15), std::invalid_argument);
+
+  for (int resolution : {16, 24}) {
+    CAPTURE(resolution);
+    flip::Simulation simulation(resolution);
+    const float h = 1.0f / resolution;
+    REQUIRE(simulation.grid.cells.nx == resolution);
+    REQUIRE(simulation.grid.cells.ny == resolution);
+    REQUIRE(simulation.grid.cells.nz == resolution);
+    REQUIRE(simulation.grid.cells.spacing == h);
+    REQUIRE(simulation.grid.velocity.u.lattice.nx == resolution + 1);
+    REQUIRE(simulation.grid.velocity.v.lattice.ny == resolution + 1);
+    REQUIRE(simulation.grid.velocity.w.lattice.nz == resolution + 1);
+
+    auto &particles = simulation.particles;
+    particles.resize(2);
+    particles.x = {4.5f * h, 5.5f * h};
+    particles.y = {4.5f * h, 4.5f * h};
+    particles.z = {4.5f * h, 4.5f * h};
+    particles.vx = {1, -1};
+    particles.vy = {0, 0};
+    particles.vz = {0, 0};
+    simulation.transfer_particles_to_grid();
+    REQUIRE_THAT(simulation.diagnostics().max_abs_divergence,
+                 Catch::Matchers::WithinAbs(1.0f / h, 1e-5));
+
+    simulation.step(1.0f / 120);
+    REQUIRE_THAT(simulation.diagnostics().max_abs_divergence,
+                 Catch::Matchers::WithinAbs(0, 1e-3));
+  }
 }

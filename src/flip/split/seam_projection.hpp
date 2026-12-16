@@ -1,7 +1,7 @@
 #pragma once
 
-#include <array>
 #include <span>
+#include <vector>
 
 #include "geometry.hpp"
 
@@ -12,8 +12,8 @@ struct SeamProjectionResult {
   bool sealed = false;
   double max_divergence = 0;
   // One-sided kinematic pressure reconstructed at the seam.
-  std::array<float, n * n> specific_pressure{};
-  std::array<bool, n * n> wet{};
+  std::vector<float> specific_pressure;
+  std::vector<bool> wet;
 };
 
 // Prescribes the interval-average seam velocity in the positive x direction.

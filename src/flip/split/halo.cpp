@@ -9,8 +9,10 @@ using sim::sync::Stage;
 using sim::sync::StepExchange;
 
 void exchange_masks(MacGrid &grid, bool left, StepExchange &exchange) {
+  const int n = grid.cells.ny;
+  const int half = n / 2;
   std::vector<std::uint8_t> local, peer;
-  local.reserve(halo * n * n);
+  local.reserve(std::size_t(halo) * n * n);
   visit_columns(
       left ? half - halo : halo, halo, grid.cells, [&](int i, int j, int k) {
         local.push_back(grid.cell_types[grid.pressure.index(i, j, k)] ==
@@ -28,11 +30,14 @@ void exchange_masks(MacGrid &grid, bool left, StepExchange &exchange) {
 // The left domain owns the shared u face. Send owner columns, including
 // tangential components, for extrapolation and grid-to-particle interpolation.
 double exchange_velocity(MacGrid &grid, bool left, StepExchange &exchange) {
+  const int n = grid.cells.ny;
+  const int half = n / 2;
+  const std::size_t seam_size = std::size_t(n) * n;
   double mismatch = 0;
   auto &[u, v, w] = grid.velocity;
   const auto fields = {&u, &v, &w};
   std::vector<float> local, peer;
-  local.reserve(halo * n * (3 * n + 2) + n * n);
+  local.reserve(std::size_t(halo) * n * (3 * n + 2) + seam_size);
   for (auto *field : fields) {
     const bool normal = field == &u;
     const int first = left ? half - halo : halo + normal;
@@ -41,7 +46,7 @@ double exchange_velocity(MacGrid &grid, bool left, StepExchange &exchange) {
         [&](int i, int j, int k) { local.push_back((*field)(i, j, k)); });
   }
   const std::size_t expected =
-      left ? local.size() - n * n : local.size() + n * n;
+      left ? local.size() - seam_size : local.size() + seam_size;
   exchange.swap(Stage::velocity, std::span<const float>{local}, peer, expected);
   std::size_t index = 0;
   for (auto *field : fields) {

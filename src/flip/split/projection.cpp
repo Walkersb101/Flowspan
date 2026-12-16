@@ -20,7 +20,7 @@ double cell_divergence(const sim::StaggeredFaces &velocity, int i, int j,
   return ((double(velocity.u(i + 1, j, k)) - velocity.u(i, j, k)) +
           (double(velocity.v(i, j + 1, k)) - velocity.v(i, j, k)) +
           (double(velocity.w(i, j, k + 1)) - velocity.w(i, j, k))) /
-         double(h);
+         double(velocity.u.lattice.spacing);
 }
 
 void require_finite(double value, const char *message) {
@@ -32,13 +32,16 @@ void require_finite(double value, const char *message) {
 LocalProjection::LocalProjection(MacGrid &grid, bool left)
     : grid(grid),
       left_side(left),
+      n(grid.cells.ny),
+      half(n / 2),
+      h(grid.cells.spacing),
       begin(left ? 0 : halo),
       end(begin + half),
       seam_cell(left ? end - 1 : begin),
       ghost_cell(left ? end : begin - 1),
       seam_face(left ? end : begin),
-      seam_local_index(n * n, -1),
-      seam_ghost_index(n * n, -1) {
+      seam_local_index(std::size_t(n) * n, -1),
+      seam_ghost_index(std::size_t(n) * n, -1) {
   const auto &cells = grid.cells;
   const auto &weight = grid.weight;
   const auto &cell_types = grid.cell_types;

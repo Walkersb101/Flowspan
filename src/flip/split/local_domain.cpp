@@ -13,9 +13,8 @@ namespace flip {
 using namespace split_detail;
 using sim::sync::StepExchange;
 
-LocalDomain::LocalDomain(bool left)
-    : is_left(left),
-      simulation({width, n, n, h, {left ? 0 : seam_x - halo * h, 0, 0}}) {}
+LocalDomain::LocalDomain(bool left, int resolution)
+    : is_left(left), simulation(local_lattice(left, resolution)) {}
 
 void LocalDomain::reset(const Particles &global) {
   simulation.particles = owned_markers(global, is_left, particle_ids);
@@ -35,7 +34,8 @@ void LocalDomain::step(float dt, Exchange &transport) {
   auto &owned = simulation.particles;
   grid.clear();
   {
-    const auto nearby = nearby_markers(owned, particle_ids, is_left);
+    const auto nearby =
+        nearby_markers(owned, particle_ids, is_left, grid.cells.spacing);
     std::vector<Marker> ghosts;
     exchange.swap(Stage::particles, std::span<const Marker>{nearby}, ghosts);
     simulation.scatter_particles(
