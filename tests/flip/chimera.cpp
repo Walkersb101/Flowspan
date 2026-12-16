@@ -1,0 +1,181 @@
+#include "flip/chimera.hpp"
+
+#include <catch2/catch_approx.hpp>
+#include <catch2/catch_test_macros.hpp>
+#include <cmath>
+#include <numbers>
+
+#include "invariants.hpp"
+
+namespace {
+
+// Long, thin bottom rectangle (1.6 m x 0.4 m x 0.4 m) at 2 substeps/window,
+// overlapped by a 45-degree tilted top channel (0.4 m x 0.8 m x 0.4 m) at 1
+// substep/window pointing down into the top of the bottom tank.
+flip::ChimeraSimulation make_angled_tank_chimera() {
+  constexpr float h = 0.05f;
+  flip::ChimeraDomainSpec bottom{
+      sim::Lattice3D(32, 8, 8, h),
+      sim::RigidTransform3D::identity(),
+      2,
+  };
+  // Rotate -45 deg around z so local +y points up-right and local -y points
+  // down-left into the top of the bottom tank around x = 0.8, y = 0.30.
+  const float angle = -std::numbers::pi_v<float> / 4.0f;
+  flip::ChimeraDomainSpec top{
+      sim::Lattice3D(8, 24, 8, h),
+      sim::RigidTransform3D::rotation_z(angle, {1.25f, 0.29f, 0.0f}),
+      1,
+  };
+  return flip::ChimeraSimulation(bottom, top);
+}
+
+}  // namespace
+
+TEST_CASE(
+    "Static Chimera precomputes overlap fringes and samples rotated velocity",
+    "[flip][chimera]") {
+  auto chimera = make_angled_tank_chimera();
+  REQUIRE_FALSE(chimera.fringe_faces(0).empty());
+  REQUIRE_FALSE(chimera.fringe_faces(1).empty());
+
+  // Set a uniform world velocity (1.2, -0.7, 0.3) in the rotated top domain's
+  // local velocity buffers and verify world-space sampling recovers it.
+  const std::array<float, 3> expected_world{1.2f, -0.7f, 0.3f};
+  const auto local_v =
+      chimera.spec(1).transform.vector_to_local(expected_world);
+  auto &vel = chimera.domain(1).grid.velocity;
+  std::fill(vel.u.values.begin(), vel.u.values.end(), local_v[0]);
+  std::fill(vel.v.values.begin(), vel.v.values.end(), local_v[1]);
+  std::fill(vel.w.values.begin(), vel.w.values.end(), local_v[2]);
+
+  const auto sample_point = chimera.fringe_faces(0).front().world_position;
+  const auto sampled = chimera.sample_world_velocity(1, sample_point);
+  for (int axis = 0; axis < 3; ++axis)
+    CHECK(sampled[axis] == Catch::Approx(expected_world[axis]).margin(1e-5f));
+
+  // Verify world-space kinematic pressure sampling across the rotated overlap.
+  auto &p_field = chimera.domain(1).grid.pressure;
+  std::fill(p_field.values.begin(), p_field.values.end(), 3.25f);
+  CHECK(chimera.sample_world_pressure(1, sample_point) ==
+        Catch::Approx(3.25f).margin(1e-5f));
+}
+
+TEST_CASE("45-degree Chimera 2:1 multirate pours fluid into bottom rectangle",
+          "[flip][chimera]") {
+  auto chimera = make_angled_tank_chimera();
+
+  // Seed a slug of fluid on the 45-degree ramp so it slides down into the
+  // horizontal tank.
+  chimera.seed_local_block(1, {0.06f, 0.40f, 0.05f}, {0.28f, 0.65f, 0.30f},
+                           {8, 16, 8});
+
+  const std::size_t initial_total = chimera.total_particles();
+  const std::size_t initial_top = chimera.domain(1).particles.size();
+  const double initial_energy =
+      flip::test::specific_mechanical_energy(chimera.domain(0).particles,
+                                             chimera.spec(0).transform) +
+      flip::test::specific_mechanical_energy(chimera.domain(1).particles,
+                                             chimera.spec(1).transform);
+  REQUIRE(initial_total > 0);
+  REQUIRE(initial_top > 0);
+
+  std::size_t total_top_to_bottom = 0;
+  constexpr float window_dt = 0.01f;
+  for (int step = 0; step < 40; ++step) {
+    const auto stats = chimera.step_window(window_dt);
+    total_top_to_bottom += stats.markers_transferred[1];
+    REQUIRE(chimera.total_particles() == initial_total);
+    CHECK(std::isfinite(stats.max_fringe_pressure_jump));
+    CHECK(std::isfinite(stats.max_abs_divergence[0]));
+    CHECK(std::isfinite(stats.max_abs_divergence[1]));
+    CHECK(stats.max_abs_divergence[0] < 5e-3f);
+    CHECK(stats.max_abs_divergence[1] < 5e-3f);
+    // Free-fall from ~1.1 m is ~4.6 m/s; guard against artificial energy
+    // blow-up.
+    CHECK(chimera.domain(0).diagnostics().max_speed < 6.0f);
+    CHECK(chimera.domain(1).diagnostics().max_speed < 6.0f);
+    const double energy =
+        flip::test::specific_mechanical_energy(chimera.domain(0).particles,
+                                               chimera.spec(0).transform) +
+        flip::test::specific_mechanical_energy(chimera.domain(1).particles,
+                                               chimera.spec(1).transform);
+    CHECK(energy <= initial_energy * 1.15);
+  }
+
+  // Fluid from the tilted ramp must slide across the 45-degree overlap into the
+  // bottom long-thin rectangle.
+  CHECK(total_top_to_bottom > 0);
+  CHECK(chimera.domain(0).particles.size() > initial_total - initial_top);
+}
+
+TEST_CASE("Static Chimera keeps a resting hydrostatic pool calm across overlap",
+          "[flip][chimera]") {
+  constexpr float h = 0.05f;
+  flip::ChimeraDomainSpec left{
+      sim::Lattice3D(12, 8, 8, h),
+      sim::RigidTransform3D::identity(),
+      2,
+  };
+  flip::ChimeraDomainSpec right{
+      sim::Lattice3D(12, 8, 8, h),
+      sim::RigidTransform3D::translation({0.60f, 0.0f, 0.0f}),
+      1,
+  };
+  flip::ChimeraSimulation chimera(left, right);
+  // Uniform resting pool spanning x in [0, 1.2], y in [0, 0.2], z in [0, 0.4].
+  chimera.seed_local_block(0, {0.0f, 0.0f, 0.0f}, {0.60f, 0.20f, 0.40f},
+                           {24, 8, 16});
+  chimera.seed_local_block(1, {0.0f, 0.0f, 0.0f}, {0.60f, 0.20f, 0.40f},
+                           {24, 8, 16});
+
+  const std::size_t initial_total = chimera.total_particles();
+  for (int step = 0; step < 10; ++step) {
+    chimera.step_window(0.01f);
+    REQUIRE(chimera.total_particles() == initial_total);
+    CHECK(chimera.domain(0).diagnostics().max_speed < 0.25f);
+    CHECK(chimera.domain(1).diagnostics().max_speed < 0.25f);
+  }
+}
+
+TEST_CASE("Static Chimera couples 2:1 coarse-fine grids stably",
+          "[flip][chimera]") {
+  flip::ChimeraDomainSpec coarse{
+      sim::Lattice3D(16, 8, 8, 0.05f),
+      sim::RigidTransform3D::identity(),
+      1,
+  };
+  // Fine 2:1 patch (h = 0.025) sitting above the right half of the coarse tank
+  // and stepping at 2x rate.
+  flip::ChimeraDomainSpec fine{
+      sim::Lattice3D(12, 16, 16, 0.025f),
+      sim::RigidTransform3D::translation({0.45f, 0.30f, 0.0f}),
+      2,
+  };
+  flip::ChimeraSimulation chimera(coarse, fine);
+  chimera.seed_local_block(1, {0.05f, 0.12f, 0.05f}, {0.20f, 0.22f, 0.30f},
+                           {8, 8, 8});
+
+  const std::size_t initial_total = chimera.total_particles();
+  const double initial_energy =
+      flip::test::specific_mechanical_energy(chimera.domain(0).particles,
+                                             coarse.transform) +
+      flip::test::specific_mechanical_energy(chimera.domain(1).particles,
+                                             fine.transform);
+  std::size_t transferred = 0;
+  for (int step = 0; step < 25; ++step) {
+    const auto stats = chimera.step_window(0.01f);
+    transferred += stats.markers_transferred[1];
+    REQUIRE(chimera.total_particles() == initial_total);
+    CHECK(stats.max_abs_divergence[0] < 5e-3f);
+    CHECK(stats.max_abs_divergence[1] < 1e-2f);
+    CHECK(chimera.domain(0).diagnostics().max_speed < 6.0f);
+    CHECK(chimera.domain(1).diagnostics().max_speed < 6.0f);
+    const double energy = flip::test::specific_mechanical_energy(
+                              chimera.domain(0).particles, coarse.transform) +
+                          flip::test::specific_mechanical_energy(
+                              chimera.domain(1).particles, fine.transform);
+    CHECK(energy <= initial_energy * 1.15);
+  }
+  CHECK(transferred > 0);
+}

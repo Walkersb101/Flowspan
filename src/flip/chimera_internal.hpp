@@ -1,0 +1,299 @@
+#pragma once
+
+#include <algorithm>
+#include <array>
+#include <cstddef>
+#include <vector>
+
+#include "deposited_mass_projection.hpp"
+#include "flip/chimera.hpp"
+#include "sim/sampling.hpp"
+
+namespace flip::chimera_detail {
+
+inline std::array<float, 3> sample_staggered_local(
+    const sim::StaggeredFaces &faces, std::array<float, 3> local) {
+  const auto sample_component = [&](const Field3D &field,
+                                    std::array<float, 3> offset) {
+    const float h = field.lattice.spacing;
+    const auto x = sim::clamped_axis(
+        (local[0] - field.lattice.origin[0]) / h - offset[0], field.lattice.nx);
+    const auto y = sim::clamped_axis(
+        (local[1] - field.lattice.origin[1]) / h - offset[1], field.lattice.ny);
+    const auto z = sim::clamped_axis(
+        (local[2] - field.lattice.origin[2]) / h - offset[2], field.lattice.nz);
+    const int row = field.lattice.nx;
+    const int plane = row * field.lattice.ny;
+    const int base = (z.lower * field.lattice.ny + y.lower) * row + x.lower;
+    return sim::trilinear(field.values.data(), base, row, plane, x.fraction,
+                          y.fraction, z.fraction);
+  };
+  return {
+      sample_component(faces.u, sim::StaggeredFaces::x_offset),
+      sample_component(faces.v, sim::StaggeredFaces::y_offset),
+      sample_component(faces.w, sim::StaggeredFaces::z_offset),
+  };
+}
+
+inline float sample_cell_centered_local(const Field3D &field,
+                                        std::array<float, 3> local) {
+  const float h = field.lattice.spacing;
+  const auto x = sim::clamped_axis(
+      (local[0] - field.lattice.origin[0]) / h - 0.5f, field.lattice.nx);
+  const auto y = sim::clamped_axis(
+      (local[1] - field.lattice.origin[1]) / h - 0.5f, field.lattice.ny);
+  const auto z = sim::clamped_axis(
+      (local[2] - field.lattice.origin[2]) / h - 0.5f, field.lattice.nz);
+  const int row = field.lattice.nx;
+  const int plane = row * field.lattice.ny;
+  const int base = (z.lower * field.lattice.ny + y.lower) * row + x.lower;
+  return sim::trilinear(field.values.data(), base, row, plane, x.fraction,
+                        y.fraction, z.fraction);
+}
+
+inline Field3D &face_field(sim::StaggeredFaces &faces, int axis) {
+  if (axis == 0) return faces.u;
+  if (axis == 1) return faces.v;
+  return faces.w;
+}
+
+inline const Field3D &face_field(const sim::StaggeredFaces &faces, int axis) {
+  if (axis == 0) return faces.u;
+  if (axis == 1) return faces.v;
+  return faces.w;
+}
+
+inline std::array<float, 3> face_offset(int axis) {
+  if (axis == 0) return sim::StaggeredFaces::x_offset;
+  if (axis == 1) return sim::StaggeredFaces::y_offset;
+  return sim::StaggeredFaces::z_offset;
+}
+
+inline void append_particle(Particles &particles, std::array<float, 3> pos,
+                            std::array<float, 3> vel) {
+  particles.x.push_back(pos[0]);
+  particles.y.push_back(pos[1]);
+  particles.z.push_back(pos[2]);
+  particles.vx.push_back(vel[0]);
+  particles.vy.push_back(vel[1]);
+  particles.vz.push_back(vel[2]);
+}
+
+inline bool inside_box(const ChimeraDomainSpec &spec,
+                       std::array<float, 3> local, float margin = 0.0f) {
+  const auto &lat = spec.lattice;
+  const float lx = lat.nx * lat.spacing;
+  const float ly = lat.ny * lat.spacing;
+  const float lz = lat.nz * lat.spacing;
+  return local[0] >= lat.origin[0] + margin &&
+         local[0] <= lat.origin[0] + lx - margin &&
+         local[1] >= lat.origin[1] + margin &&
+         local[1] <= lat.origin[1] + ly - margin &&
+         local[2] >= lat.origin[2] + margin &&
+         local[2] <= lat.origin[2] + lz - margin;
+}
+
+inline double mean_wet_mass(const MacGrid &grid) {
+  const int nx = grid.cells.nx;
+  const int ny = grid.cells.ny;
+  const int nz = grid.cells.nz;
+  double total_mass = 0.0;
+  std::size_t wet_cells = 0;
+  for (int k = 0; k < nz; ++k) {
+    for (int j = 0; j < ny; ++j) {
+      for (int i = 0; i < nx; ++i) {
+        if (grid.cell_types[grid.cells.index(i, j, k)] != CellType::fluid)
+          continue;
+        total_mass += (double(grid.weight.u(i, j, k)) +
+                       double(grid.weight.u(i + 1, j, k)) +
+                       double(grid.weight.v(i, j, k)) +
+                       double(grid.weight.v(i, j + 1, k)) +
+                       double(grid.weight.w(i, j, k)) +
+                       double(grid.weight.w(i, j, k + 1))) /
+                      6.0;
+        ++wet_cells;
+      }
+    }
+  }
+  return wet_cells > 0 ? total_mass / double(wet_cells) : 1.0;
+}
+
+struct BoundaryCache {
+  std::vector<ChimeraFringeFace> fringes;
+  std::array<std::vector<std::size_t>, 3> solid_wall_indices;
+};
+
+inline BoundaryCache build_boundary_cache(const ChimeraDomainSpec &receiver,
+                                          const ChimeraDomainSpec &donor) {
+  BoundaryCache cache;
+  const sim::StaggeredFaces dummy_faces(receiver.lattice);
+  const auto &cells = receiver.lattice;
+  for (int axis = 0; axis < 3; ++axis) {
+    const auto &field = face_field(dummy_faces, axis);
+    const auto offset = face_offset(axis);
+    const std::array<int, 3> dims{field.lattice.nx, field.lattice.ny,
+                                  field.lattice.nz};
+    const int boundary_max = (axis == 0   ? cells.nx
+                              : axis == 1 ? cells.ny
+                                          : cells.nz);
+    for (int k = 0; k < dims[2]; ++k) {
+      for (int j = 0; j < dims[1]; ++j) {
+        for (int i = 0; i < dims[0]; ++i) {
+          const int coord = (axis == 0 ? i : axis == 1 ? j : k);
+          if (coord != 0 && coord != boundary_max) continue;
+          const auto local_pos = field.lattice.position(i, j, k, offset);
+          const auto world_pos = receiver.transform.point_to_world(local_pos);
+          const auto donor_local = donor.transform.point_to_local(world_pos);
+          if (inside_box(donor, donor_local)) {
+            std::array<float, 3> local_normal{0.0f, 0.0f, 0.0f};
+            local_normal[axis] = (coord == 0) ? -1.0f : 1.0f;
+            const auto world_normal =
+                receiver.transform.vector_to_world(local_normal);
+            const auto donor_normal =
+                donor.transform.vector_to_local(world_normal);
+            const float dh = donor.lattice.spacing;
+            std::array<float, 3> sample_pos{
+                donor_local[0] + 0.5f * dh * donor_normal[0],
+                donor_local[1] + 0.5f * dh * donor_normal[1],
+                donor_local[2] + 0.5f * dh * donor_normal[2],
+            };
+            if (!inside_box(donor, sample_pos)) sample_pos = donor_local;
+            cache.fringes.push_back({axis, i, j, k, world_pos, sample_pos});
+          } else {
+            cache.solid_wall_indices[axis].push_back(field.index(i, j, k));
+          }
+        }
+      }
+    }
+  }
+  return cache;
+}
+
+inline void run_chimera_substep(
+    Simulation &sim, const ChimeraDomainSpec &local_spec,
+    const ChimeraDomainSpec &partner_spec, const ChimeraOptions &options,
+    const BoundaryCache &boundary, float dt, bool warm_start,
+    const std::vector<float> &fringe_normal_velocity,
+    const std::vector<float> &fringe_pressure, Particles &exited_to_partner,
+    std::vector<BoundaryPressureBC> &dirichlet_scratch) {
+  auto &grid = sim.grid;
+  const auto &lat = grid.cells;
+  const int nx = lat.nx, ny = lat.ny, nz = lat.nz;
+
+  // 1. Particle-to-grid transfer in local frame + snapshot pre-force velocity.
+  sim.transfer_particles_to_grid();
+  grid.previous.u.values = grid.velocity.u.values;
+  grid.previous.v.values = grid.velocity.v.values;
+  grid.previous.w.values = grid.velocity.w.values;
+
+  // 2. Apply world gravity rotated into this domain's local frame.
+  const auto g_local =
+      local_spec.transform.vector_to_local(options.world_gravity);
+  for (int axis = 0; axis < 3; ++axis) {
+    const float g_dt = g_local[axis] * dt;
+    if (g_dt == 0.0f) continue;
+    auto &vel = face_field(grid.velocity, axis);
+    const auto &wt = face_field(grid.weight, axis);
+    for (std::size_t idx = 0; idx < vel.values.size(); ++idx)
+      if (wt.values[idx] > 0.0f) vel.values[idx] += g_dt;
+  }
+
+  // 3. Zero only precomputed solid-wall boundary faces.
+  for (int axis = 0; axis < 3; ++axis) {
+    auto &vel = face_field(grid.velocity, axis);
+    for (const std::size_t idx : boundary.solid_wall_indices[axis])
+      vel.values[idx] = 0.0f;
+  }
+
+  // 4. Prescribe interpolated normal velocities on open fringe faces (and
+  // mirror into `previous` so FLIP only applies the projection delta).
+  const auto &fringes = boundary.fringes;
+  for (std::size_t f = 0; f < fringes.size(); ++f) {
+    const auto &face = fringes[f];
+    face_field(grid.velocity, face.axis)(face.i, face.j, face.k) =
+        fringe_normal_velocity[f];
+    face_field(grid.previous, face.axis)(face.i, face.j, face.k) =
+        fringe_normal_velocity[f];
+  }
+
+  // 5. Pressure projection with implicit Dirichlet pressure BCs on open
+  // fringe faces, warm-started when iterating.
+  const std::size_t wet_count = std::count(
+      grid.cell_types.begin(), grid.cell_types.end(), CellType::fluid);
+  if (wet_count > 0) {
+    dirichlet_scratch.clear();
+    dirichlet_scratch.reserve(fringes.size());
+    for (std::size_t f = 0; f < fringes.size(); ++f) {
+      const auto &face = fringes[f];
+      dirichlet_scratch.push_back(
+          {face.axis, face.i, face.j, face.k, fringe_pressure[f]});
+    }
+    const double ref_mass = mean_wet_mass(grid);
+    project_deposited_mass(grid, dt, 0, nx, ref_mass, warm_start,
+                           dirichlet_scratch);
+  }
+
+  // 6. Grid-to-particle transfer and RK4 advection.
+  sim.transfer_grid_to_particles(options.flip_ratio);
+  sim.advect_particles(dt);
+
+  // 7. Solid-wall collisions and open-fringe exit parking.
+  const float h = lat.spacing;
+  const float pad = 0.5f * h;
+  const std::array<float, 3> lower{lat.origin[0] + pad, lat.origin[1] + pad,
+                                   lat.origin[2] + pad};
+  const std::array<float, 3> upper{lat.origin[0] + nx * h - pad,
+                                   lat.origin[1] + ny * h - pad,
+                                   lat.origin[2] + nz * h - pad};
+
+  for (std::size_t p = 0; p < exited_to_partner.size(); ++p) {
+    exited_to_partner.vx[p] += g_local[0] * dt;
+    exited_to_partner.vy[p] += g_local[1] * dt;
+    exited_to_partner.vz[p] += g_local[2] * dt;
+    exited_to_partner.x[p] += exited_to_partner.vx[p] * dt;
+    exited_to_partner.y[p] += exited_to_partner.vy[p] * dt;
+    exited_to_partner.z[p] += exited_to_partner.vz[p] * dt;
+  }
+
+  Particles kept;
+  for (std::size_t p = 0; p < sim.particles.size(); ++p) {
+    std::array<float, 3> pos{sim.particles.x[p], sim.particles.y[p],
+                             sim.particles.z[p]};
+    std::array<float, 3> vel{sim.particles.vx[p], sim.particles.vy[p],
+                             sim.particles.vz[p]};
+    const auto world_pos = local_spec.transform.point_to_world(pos);
+    const auto partner_local = partner_spec.transform.point_to_local(world_pos);
+    const bool in_partner = inside_box(partner_spec, partner_local);
+    if (!inside_box(local_spec, pos) && in_partner) {
+      append_particle(exited_to_partner, pos, vel);
+      continue;
+    }
+    if (!in_partner) {
+      if (pos[0] < lower[0]) {
+        pos[0] = lower[0];
+        if (vel[0] < 0.0f) vel[0] = 0.0f;
+      } else if (pos[0] > upper[0]) {
+        pos[0] = upper[0];
+        if (vel[0] > 0.0f) vel[0] = 0.0f;
+      }
+      if (pos[1] < lower[1]) {
+        pos[1] = lower[1];
+        if (vel[1] < 0.0f) vel[1] = 0.0f;
+      } else if (pos[1] > upper[1]) {
+        pos[1] = upper[1];
+        if (vel[1] > 0.0f) vel[1] = 0.0f;
+      }
+      if (pos[2] < lower[2]) {
+        pos[2] = lower[2];
+        if (vel[2] < 0.0f) vel[2] = 0.0f;
+      } else if (pos[2] > upper[2]) {
+        pos[2] = upper[2];
+        if (vel[2] > 0.0f) vel[2] = 0.0f;
+      }
+    }
+    append_particle(kept, pos, vel);
+  }
+  sim.particles = std::move(kept);
+}
+
+}  // namespace flip::chimera_detail

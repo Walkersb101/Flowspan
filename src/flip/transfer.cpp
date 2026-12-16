@@ -99,11 +99,18 @@ void Simulation::transfer_particles_to_grid() {
   particles.validate();
   constexpr float largest = std::numeric_limits<float>::max();
   int invalid = 0;
-  for (const auto *positions : {&particles.x, &particles.y, &particles.z}) {
+  const auto &cells = grid.cells;
+  const std::array<const std::vector<float> *, 3> position_axes{
+      &particles.x, &particles.y, &particles.z};
+  const std::array<int, 3> cell_counts{cells.nx, cells.ny, cells.nz};
+  for (int axis = 0; axis < 3; ++axis) {
+    const float lower = cells.origin[axis];
+    const float upper = lower + float(cell_counts[axis]) * cells.spacing;
+    const auto &positions = *position_axes[axis];
 #pragma omp simd reduction(| : invalid)
-    for (std::size_t i = 0; i < positions->size(); ++i) {
-      invalid |= static_cast<int>(!((*positions)[i] >= 0));
-      invalid |= static_cast<int>(!((*positions)[i] <= 1));
+    for (std::size_t i = 0; i < positions.size(); ++i) {
+      invalid |= static_cast<int>(!(positions[i] >= lower));
+      invalid |= static_cast<int>(!(positions[i] <= upper));
     }
   }
   for (const auto *velocities : {&particles.vx, &particles.vy, &particles.vz}) {

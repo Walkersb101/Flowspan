@@ -1,3 +1,4 @@
+add_subdirectory(chimera)
 add_subdirectory(headless)
 add_subdirectory(wave)
 if(FLIP_BUILD_VIEWER)

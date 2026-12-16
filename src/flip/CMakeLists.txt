@@ -3,10 +3,12 @@ add_library(flip_core
     transfer.cpp
     deposited_mass_projection.cpp
     piston_projection.cpp
+    chimera.cpp
 )
 target_link_libraries(flip_core PUBLIC sim OpenMP::OpenMP_CXX)
 
 add_library(flip_split
+    split/chimera_peer.cpp
     split/halo.cpp
     split/local_domain.cpp
     split/seam_projection.cpp

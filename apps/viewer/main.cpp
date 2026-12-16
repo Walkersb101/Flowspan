@@ -7,14 +7,18 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <memory>
+#include <numbers>
 #include <ranges>
 
+#include "flip/chimera.hpp"
 #include "flip/simulation.hpp"
 
 namespace {
-void draw_particles(const flip::Particles &p, float radius) {
+void draw_particles(const flip::Particles &p, float radius,
+                    Color color = {75, 190, 245, 255}) {
   rlBegin(RL_LINES);
-  rlColor4ub(75, 190, 245, 255);
+  rlColor4ub(color.r, color.g, color.b, color.a);
   for (auto [x, y, z] : p.positions()) {
     rlVertex3f(x - radius, y, z);
     rlVertex3f(x + radius, y, z);
@@ -25,10 +29,77 @@ void draw_particles(const flip::Particles &p, float radius) {
   }
   rlEnd();
 }
+
+void draw_transformed_particles(const flip::Particles &p,
+                                const sim::RigidTransform3D &transform,
+                                float radius, Color color) {
+  rlBegin(RL_LINES);
+  rlColor4ub(color.r, color.g, color.b, color.a);
+  for (auto [lx, ly, lz] : p.positions()) {
+    const auto [x, y, z] = transform.point_to_world({lx, ly, lz});
+    rlVertex3f(x - radius, y, z);
+    rlVertex3f(x + radius, y, z);
+    rlVertex3f(x, y - radius, z);
+    rlVertex3f(x, y + radius, z);
+    rlVertex3f(x, y, z - radius);
+    rlVertex3f(x, y, z + radius);
+  }
+  rlEnd();
+}
+
+void draw_transformed_box(const sim::Lattice3D &lat,
+                          const sim::RigidTransform3D &transform, Color color) {
+  const float lx = lat.nx * lat.spacing;
+  const float ly = lat.ny * lat.spacing;
+  const float lz = lat.nz * lat.spacing;
+  const auto c = [&](float x, float y, float z) -> Vector3 {
+    const auto w = transform.point_to_world(
+        {lat.origin[0] + x, lat.origin[1] + y, lat.origin[2] + z});
+    return {w[0], w[1], w[2]};
+  };
+  const Vector3 p000 = c(0, 0, 0), p100 = c(lx, 0, 0), p110 = c(lx, ly, 0),
+                p010 = c(0, ly, 0);
+  const Vector3 p001 = c(0, 0, lz), p101 = c(lx, 0, lz), p111 = c(lx, ly, lz),
+                p011 = c(0, ly, lz);
+  DrawLine3D(p000, p100, color);
+  DrawLine3D(p100, p110, color);
+  DrawLine3D(p110, p010, color);
+  DrawLine3D(p010, p000, color);
+  DrawLine3D(p001, p101, color);
+  DrawLine3D(p101, p111, color);
+  DrawLine3D(p111, p011, color);
+  DrawLine3D(p011, p001, color);
+  DrawLine3D(p000, p001, color);
+  DrawLine3D(p100, p101, color);
+  DrawLine3D(p110, p111, color);
+  DrawLine3D(p010, p011, color);
+}
+
+std::unique_ptr<flip::ChimeraSimulation> make_chimera_scene() {
+  constexpr float h = 0.05f;
+  flip::ChimeraDomainSpec bottom{
+      sim::Lattice3D(32, 8, 8, h),
+      sim::RigidTransform3D::identity(),
+      2,
+  };
+  const float angle = -std::numbers::pi_v<float> / 4.0f;
+  flip::ChimeraDomainSpec top{
+      sim::Lattice3D(8, 24, 8, h),
+      sim::RigidTransform3D::rotation_z(angle, {1.25f, 0.29f, 0.0f}),
+      1,
+  };
+  auto sim = std::make_unique<flip::ChimeraSimulation>(bottom, top);
+  // Seed a slug of water high up on the 45-degree ramp so it slides down into
+  // the horizontal tank, bounces off the far wall, and sloshes back up.
+  sim->seed_local_block(1, {0.06f, 0.40f, 0.05f}, {0.28f, 0.65f, 0.30f},
+                        {10, 22, 10});
+  return sim;
+}
 }  // namespace
 
 int main(int argc, char **argv) {
   const bool smoke = argc == 2 && std::strcmp(argv[1], "--smoke") == 0;
+  bool chimera_mode = argc == 2 && std::strcmp(argv[1], "--chimera") == 0;
   SetConfigFlags(FLAG_WINDOW_RESIZABLE | FLAG_MSAA_4X_HINT);
   InitWindow(1280, 800, "Flowspan | CPU simulation sandbox");
   if (!IsWindowReady()) return 1;
@@ -36,16 +107,24 @@ int main(int argc, char **argv) {
   rlImGuiSetup(true);
   ImGui::GetIO().IniFilename = nullptr;
   flip::Simulation simulation;
+  auto chimera = chimera_mode ? make_chimera_scene() : nullptr;
+  flip::ChimeraWindowStats chimera_stats;
   auto draft = simulation.scenario();
   bool preview = false;
   Camera3D camera{
-      {2, 1.5f, 2}, {0.5f, 0.5f, 0.5f}, {0, 1, 0}, 45, CAMERA_PERSPECTIVE};
-  float yaw = 0.8f, pitch = 0.4f, distance = 2.5f;
-  float dt = 1.0f / 120.0f;
+      {2, 1.5f, 2},
+      chimera_mode ? Vector3{1.1f, 0.45f, 0.2f} : Vector3{0.5f, 0.5f, 0.5f},
+      {0, 1, 0},
+      45,
+      CAMERA_PERSPECTIVE};
+  float yaw = chimera_mode ? 0.25f : 0.8f;
+  float pitch = chimera_mode ? 0.22f : 0.4f;
+  float distance = chimera_mode ? 3.2f : 2.5f;
+  float dt = chimera_mode ? 0.01f : 1.0f / 120.0f;
   double accumulator = 0.0, simulation_time = 0.0, step_ms = 0.0;
   bool paused = !smoke, show_grid = true;
   bool show_demo = false;
-  float particle_radius = 0.004f;
+  float particle_radius = chimera_mode ? 0.01f : 0.004f;
   int threads = omp_get_max_threads();
   int frames = 0;
   int result = 0;
@@ -65,8 +144,34 @@ int main(int argc, char **argv) {
     ImGui::SetNextWindowSize({340, 0}, ImGuiCond_FirstUseEver);
     if (ImGui::Begin("Simulation", nullptr,
                      ImGuiWindowFlags_AlwaysAutoResize)) {
+      int mode = chimera_mode ? 1 : 0;
+      const char *modes[] = {"Single FLIP (32^3)", "Chimera 45 deg Ramp (2:1)"};
+      if (ImGui::Combo("Mode", &mode, modes, 2)) {
+        chimera_mode = (mode == 1);
+        paused = true;
+        simulation_time = accumulator = step_ms = 0;
+        if (chimera_mode) {
+          chimera = make_chimera_scene();
+          chimera_stats = {};
+          camera.target = {1.1f, 0.45f, 0.2f};
+          yaw = 0.25f;
+          pitch = 0.22f;
+          distance = 3.2f;
+          dt = 0.01f;
+          particle_radius = 0.01f;
+        } else {
+          simulation.reset();
+          camera.target = {0.5f, 0.5f, 0.5f};
+          yaw = 0.8f;
+          pitch = 0.4f;
+          distance = 2.5f;
+          dt = 1.0f / 120.0f;
+          particle_radius = 0.004f;
+        }
+      }
       ImGui::Text("%s | %zu particles", paused ? "Paused" : "Running",
-                  simulation.particles.size());
+                  chimera_mode ? chimera->total_particles()
+                               : simulation.particles.size());
       ImGui::Text("t = %.2f s | %.3f ms/step", simulation_time, step_ms);
       if (ImGui::Button(paused ? "Play" : "Pause")) toggle_play = true;
       ImGui::SameLine();
@@ -76,37 +181,40 @@ int main(int argc, char **argv) {
       ImGui::SameLine();
       if (ImGui::Button("Reset")) reset = true;
       ImGui::Separator();
-      preview = ImGui::CollapsingHeader("Scenario editor");
-      if (preview) {
-        ImGui::TextUnformatted("Block coordinates (X, Y, Z)");
-        constexpr auto clamp = ImGuiSliderFlags_AlwaysClamp;
-        ImGui::SliderFloat3("Origin", draft.origin.data(), 0, 0.99f, "%.2f",
-                            clamp);
-        ImGui::SliderFloat3("Size", draft.size.data(), 0.01f, 1, "%.2f", clamp);
-        ImGui::SliderFloat3("Velocity", draft.velocity.data(), -5, 5, "%.2f",
-                            clamp);
-        ImGui::SliderInt3("Samples", draft.samples.data(), 1,
-                          flip::Scenario::max_samples, "%d", clamp);
-        bool fits = true;
-        for (int axis = 0; axis < 3; ++axis)
-          fits &= draft.origin[axis] + draft.size[axis] <= 1;
-        ImGui::Text("%d particles", draft.count());
-        if (!fits)
-          ImGui::TextColored({1, 0.6f, 0.3f, 1},
-                             "Block extends outside the box");
-        ImGui::BeginDisabled(!fits);
-        if (ImGui::Button("Apply and pause")) {
-          simulation.reset(draft);
-          paused = true;
-          toggle_play = single_step = reset = false;
-          simulation_time = accumulator = step_ms = 0;
+      if (!chimera_mode) {
+        preview = ImGui::CollapsingHeader("Scenario editor");
+        if (preview) {
+          ImGui::TextUnformatted("Block coordinates (X, Y, Z)");
+          constexpr auto clamp = ImGuiSliderFlags_AlwaysClamp;
+          ImGui::SliderFloat3("Origin", draft.origin.data(), 0, 0.99f, "%.2f",
+                              clamp);
+          ImGui::SliderFloat3("Size", draft.size.data(), 0.01f, 1, "%.2f",
+                              clamp);
+          ImGui::SliderFloat3("Velocity", draft.velocity.data(), -5, 5, "%.2f",
+                              clamp);
+          ImGui::SliderInt3("Samples", draft.samples.data(), 1,
+                            flip::Scenario::max_samples, "%d", clamp);
+          bool fits = true;
+          for (int axis = 0; axis < 3; ++axis)
+            fits &= draft.origin[axis] + draft.size[axis] <= 1;
+          ImGui::Text("%d particles", draft.count());
+          if (!fits)
+            ImGui::TextColored({1, 0.6f, 0.3f, 1},
+                               "Block extends outside the box");
+          ImGui::BeginDisabled(!fits);
+          if (ImGui::Button("Apply and pause")) {
+            simulation.reset(draft);
+            paused = true;
+            toggle_play = single_step = reset = false;
+            simulation_time = accumulator = step_ms = 0;
+          }
+          ImGui::EndDisabled();
+          ImGui::SameLine();
+          if (ImGui::Button("Revert")) draft = simulation.scenario();
+          ImGui::SameLine();
+          if (ImGui::Button("Defaults")) draft = {};
+          ImGui::Separator();
         }
-        ImGui::EndDisabled();
-        ImGui::SameLine();
-        if (ImGui::Button("Revert")) draft = simulation.scenario();
-        ImGui::SameLine();
-        if (ImGui::Button("Defaults")) draft = {};
-        ImGui::Separator();
       }
       if (ImGui::SliderInt("CPU threads", &threads, 1, omp_get_num_procs()))
         omp_set_num_threads(threads);
@@ -121,17 +229,33 @@ int main(int argc, char **argv) {
       ImGui::Checkbox("ImGui widget examples", &show_demo);
       if (ImGui::CollapsingHeader("Diagnostics",
                                   ImGuiTreeNodeFlags_DefaultOpen)) {
-        const auto diagnostics = simulation.diagnostics();
-        ImGui::Text("Max particle speed: %.4f units/s", diagnostics.max_speed);
-        ImGui::Text("Fluid max |div|: %.4f /s", diagnostics.max_abs_divergence);
-        ImGui::Text("Particle to grid: %.3f ms",
-                    simulation.timings.particle_to_grid_ms);
-        ImGui::Text("Gravity: %.3f ms", simulation.timings.gravity_ms);
-        ImGui::Text("Projection: %.3f ms", simulation.timings.projection_ms);
-        ImGui::Text("Grid to particle: %.3f ms",
-                    simulation.timings.grid_to_particle_ms);
-        ImGui::Text("Advection: %.3f ms", simulation.timings.advection_ms);
-        ImGui::Text("Collisions: %.3f ms", simulation.timings.collisions_ms);
+        if (chimera_mode) {
+          ImGui::Text("Bottom (2x): %zu | Top 45 deg (1x): %zu",
+                      chimera->domain(0).particles.size(),
+                      chimera->domain(1).particles.size());
+          ImGui::Text("Schwarz iters: %d (%s)", chimera_stats.iterations,
+                      chimera_stats.converged ? "conv" : "max");
+          ImGui::Text("Fringe dU: %.2e | dP: %.2e",
+                      chimera_stats.max_fringe_velocity_change,
+                      chimera_stats.max_fringe_pressure_jump);
+          ImGui::Text("Max |div|: (%.2e, %.2e)",
+                      chimera_stats.max_abs_divergence[0],
+                      chimera_stats.max_abs_divergence[1]);
+        } else {
+          const auto diagnostics = simulation.diagnostics();
+          ImGui::Text("Max particle speed: %.4f units/s",
+                      diagnostics.max_speed);
+          ImGui::Text("Fluid max |div|: %.4f /s",
+                      diagnostics.max_abs_divergence);
+          ImGui::Text("Particle to grid: %.3f ms",
+                      simulation.timings.particle_to_grid_ms);
+          ImGui::Text("Gravity: %.3f ms", simulation.timings.gravity_ms);
+          ImGui::Text("Projection: %.3f ms", simulation.timings.projection_ms);
+          ImGui::Text("Grid to particle: %.3f ms",
+                      simulation.timings.grid_to_particle_ms);
+          ImGui::Text("Advection: %.3f ms", simulation.timings.advection_ms);
+          ImGui::Text("Collisions: %.3f ms", simulation.timings.collisions_ms);
+        }
       }
       ImGui::Separator();
       ImGui::TextUnformatted("Space: play/pause | N: step | R: reset");
@@ -146,7 +270,12 @@ int main(int argc, char **argv) {
       single_step = false;
     }
     if (reset) {
-      simulation.reset();
+      if (chimera_mode) {
+        chimera = make_chimera_scene();
+        chimera_stats = {};
+      } else {
+        simulation.reset();
+      }
       simulation_time = 0;
       accumulator = 0;
       step_ms = 0;
@@ -166,9 +295,13 @@ int main(int argc, char **argv) {
     if (!paused) accumulator += std::min(GetFrameTime(), 0.1f);
     if (single_step) accumulator = dt;
     int substeps = 0;
-    while (accumulator >= dt && substeps < 8) {
+    const int max_substeps = chimera_mode ? 1 : 8;
+    while (accumulator >= dt && substeps < max_substeps) {
       const double start = GetTime();
-      simulation.step(dt);
+      if (chimera_mode)
+        chimera_stats = chimera->step_window(dt);
+      else
+        simulation.step(dt);
       step_ms = (GetTime() - start) * 1000;
       simulation_time += dt;
       accumulator -= dt;
@@ -176,7 +309,7 @@ int main(int argc, char **argv) {
     }
     // shortcut: discard excess wall time under load; use offline stepping for
     // exact duration.
-    if (substeps == 8) accumulator = 0;
+    if (substeps == max_substeps) accumulator = 0;
 
     BeginMode3D(camera);
     if (show_grid) {
@@ -186,14 +319,27 @@ int main(int argc, char **argv) {
         DrawLine3D({0, 0, t}, {1, 0, t}, {45, 55, 70, 255});
       }
     }
-    DrawCubeWires({0.5f, 0.5f, 0.5f}, 1, 1, 1, {100, 115, 135, 255});
-    draw_particles(simulation.particles, particle_radius);
-    if (preview) {
-      const auto &size = draft.size;
-      const auto &origin = draft.origin;
-      DrawCubeWires({origin[0] + size[0] / 2, origin[1] + size[1] / 2,
-                     origin[2] + size[2] / 2},
-                    size[0], size[1], size[2], ORANGE);
+    if (chimera_mode) {
+      draw_transformed_box(chimera->spec(0).lattice, chimera->spec(0).transform,
+                           {100, 145, 185, 255});
+      draw_transformed_box(chimera->spec(1).lattice, chimera->spec(1).transform,
+                           {240, 165, 70, 255});
+      draw_transformed_particles(chimera->domain(0).particles,
+                                 chimera->spec(0).transform, particle_radius,
+                                 {75, 190, 245, 255});
+      draw_transformed_particles(chimera->domain(1).particles,
+                                 chimera->spec(1).transform, particle_radius,
+                                 {255, 165, 65, 255});
+    } else {
+      DrawCubeWires({0.5f, 0.5f, 0.5f}, 1, 1, 1, {100, 115, 135, 255});
+      draw_particles(simulation.particles, particle_radius);
+      if (preview) {
+        const auto &size = draft.size;
+        const auto &origin = draft.origin;
+        DrawCubeWires({origin[0] + size[0] / 2, origin[1] + size[1] / 2,
+                       origin[2] + size[2] / 2},
+                      size[0], size[1], size[2], ORANGE);
+      }
     }
     EndMode3D();
     rlImGuiEnd();

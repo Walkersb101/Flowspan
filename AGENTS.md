@@ -125,6 +125,12 @@ Keep a focused regression test for a reproduced bug. Use the headless presets
 to verify solver changes through the timestep and include the sanitizer preset
 when changing indexing, storage, or memory ownership.
 
+Every new solver or coupling method must include:
+1. A **physical energy or speed bound** (e.g. total mechanical energy `KE + PE`
+   and `max_speed`) checked over enough steps to expose exponential blow-up.
+2. A **hydrostatic rest** check across the interface or overlap.
+Never rely on finiteness and divergence alone to validate numerical stability.
+
 Keep portable builds working. Use the native Release build for local SIMD
 measurements and verify generated instructions when a speedup depends on
 vectorization. Treat changes to floating-point precision, compiler math flags,

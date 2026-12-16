@@ -91,6 +91,8 @@ class Simulation {
  private:
   friend class LocalDomain;
   friend class MultirateSimulation;
+  friend class ChimeraSimulation;
+  friend class ChimeraPeer;
   explicit Simulation(sim::Lattice3D geometry) : grid(geometry) {}
   Scenario initial;
   void scatter_particles(const Particles &samples);

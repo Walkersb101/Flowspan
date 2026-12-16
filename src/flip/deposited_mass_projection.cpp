@@ -40,8 +40,9 @@ double ghost_fluid_theta(float phi_fluid, float phi_air) {
                     1.0);
 }
 
-bool project_deposited_mass(MacGrid &grid, float dt, int begin, int end,
-                            double reference_mass, bool warm_start) {
+bool project_deposited_mass(
+    MacGrid &grid, float dt, int begin, int end, double reference_mass,
+    bool warm_start, std::span<const BoundaryPressureBC> boundary_pressures) {
   assert(dt > 0 && std::isfinite(dt));
   assert(begin >= 0 && begin < end && end <= grid.cells.nx);
   assert(reference_mass > 0 && std::isfinite(reference_mass));
@@ -77,27 +78,72 @@ bool project_deposited_mass(MacGrid &grid, float dt, int begin, int end,
       }
 
   const int sentinel = static_cast<int>(wet.size());
+  // Map optional Dirichlet boundary pressures to (wet cell index, face 0..5).
+  struct DirichletFace {
+    bool active = false;
+    double q_ext = 0.0;
+  };
+  std::vector<std::array<DirichletFace, 6>> dirichlet;
+  bool has_dirichlet_bc = false;
+  if (!boundary_pressures.empty()) {
+    dirichlet.resize(wet.size());
+    const double q_scale = double(dt) * reference_mass / (double(h) * h);
+    for (const auto &bc : boundary_pressures) {
+      int ci = bc.i, cj = bc.j, ck = bc.k, face = -1;
+      if (bc.axis == 0 && bc.i == begin) {
+        face = 0;
+      } else if (bc.axis == 0 && bc.i == end) {
+        ci = end - 1;
+        face = 1;
+      } else if (bc.axis == 1 && bc.j == 0) {
+        face = 2;
+      } else if (bc.axis == 1 && bc.j == ny) {
+        cj = ny - 1;
+        face = 3;
+      } else if (bc.axis == 2 && bc.k == 0) {
+        face = 4;
+      } else if (bc.axis == 2 && bc.k == nz) {
+        ck = nz - 1;
+        face = 5;
+      }
+      if (face < 0 || ci < begin || ci >= end || cj < 0 || cj >= ny || ck < 0 ||
+          ck >= nz)
+        continue;
+      const int cell_idx = index[(ck * ny + cj) * nx + ci];
+      if (cell_idx < 0) continue;
+      dirichlet[cell_idx][face] = {true, double(bc.pressure) * q_scale};
+      has_dirichlet_bc = true;
+    }
+  }
+
   std::vector<CellEquation> equations;
   std::vector<double> rhs;
   equations.reserve(wet.size());
   rhs.reserve(wet.size());
-  for (const auto [i, j, k] : wet) {
+  for (std::size_t cell_idx = 0; cell_idx < wet.size(); ++cell_idx) {
+    const auto [i, j, k] = wet[cell_idx];
     const auto cell = (k * ny + j) * nx + i;
     const std::array offsets{-1, 1, -nx, nx, -plane, plane};
-    std::array coefficients{
-        i > begin ? inverse_mass(weight.u(i, j, k)) : 0.,
-        i + 1 < end ? inverse_mass(weight.u(i + 1, j, k)) : 0.,
-        j > 0 ? inverse_mass(weight.v(i, j, k)) : 0.,
-        j + 1 < ny ? inverse_mass(weight.v(i, j + 1, k)) : 0.,
-        k > 0 ? inverse_mass(weight.w(i, j, k)) : 0.,
-        k + 1 < nz ? inverse_mass(weight.w(i, j, k + 1)) : 0.,
+    const std::array face_weights{
+        weight.u(i, j, k),     weight.u(i + 1, j, k), weight.v(i, j, k),
+        weight.v(i, j + 1, k), weight.w(i, j, k),     weight.w(i, j, k + 1),
     };
+    const std::array interior{i > begin,  i + 1 < end, j > 0,
+                              j + 1 < ny, k > 0,       k + 1 < nz};
+    std::array<double, 6> coefficients{};
     CellEquation equation;
+    double rhs_value = -divergence_at(i, j, k);
     for (int face = 0; face < 6; ++face) {
-      if (coefficients[face] == 0.) {
+      if (!interior[face]) {
+        if (!dirichlet.empty() && dirichlet[cell_idx][face].active) {
+          coefficients[face] =
+              1.0 / std::max(double(face_weights[face]), reference_mass);
+          rhs_value += coefficients[face] * dirichlet[cell_idx][face].q_ext;
+        }
         equation.neighbor[face] = sentinel;
         continue;
       }
+      coefficients[face] = inverse_mass(face_weights[face]);
       const auto neighbor_cell = cell + offsets[face];
       const int neighbor = index[neighbor_cell];
       if (neighbor < 0) {
@@ -112,13 +158,13 @@ bool project_deposited_mass(MacGrid &grid, float dt, int begin, int end,
         std::accumulate(coefficients.begin(), coefficients.end(), 0.);
     equation.inverse_diagonal = 1.0 / equation.diagonal;
     equations.push_back(equation);
-    rhs.push_back(-divergence_at(i, j, k));
+    rhs.push_back(rhs_value);
   }
 
   // With no internal solids, a connected wet component is unanchored only
-  // when it fills the owned rectangle. Its prescribed normal flux must sum
-  // to zero before choosing a pressure gauge.
-  const bool sealed = wet.size() == std::size_t(end - begin) * ny * nz;
+  // when it fills the owned rectangle and has no Dirichlet boundary pressure.
+  const bool sealed =
+      !has_dirichlet_bc && wet.size() == std::size_t(end - begin) * ny * nz;
   if (sealed) {
     const double sum = std::accumulate(rhs.begin(), rhs.end(), 0.);
     double scale = 0;
@@ -183,20 +229,28 @@ bool project_deposited_mass(MacGrid &grid, float dt, int begin, int end,
     const auto &row = equations[cell];
     const auto correction = [&](int face) {
       const int other = row.neighbor[face];
-      return static_cast<float>(
-          h * row.inverse_mass[face] *
-          (q[cell] - (other == sentinel ? 0. : q[other])));
+      const double q_other =
+          other != sentinel
+              ? q[other]
+              : (!dirichlet.empty() && dirichlet[cell][face].active
+                     ? dirichlet[cell][face].q_ext
+                     : 0.);
+      return static_cast<float>(h * row.inverse_mass[face] *
+                                (q[cell] - q_other));
     };
     pressure(i, j, k) =
         static_cast<float>(q[cell] * h * h / (dt * reference_mass));
-    if (i > begin) u(i, j, k) -= correction(0);
-    if (j > 0) v(i, j, k) -= correction(2);
-    if (k > 0) w(i, j, k) -= correction(4);
-    if (i + 1 < end && row.neighbor[1] == sentinel)
+    const auto is_dirichlet = [&](int face) {
+      return !dirichlet.empty() && dirichlet[cell][face].active;
+    };
+    if (i > begin || is_dirichlet(0)) u(i, j, k) -= correction(0);
+    if (j > 0 || is_dirichlet(2)) v(i, j, k) -= correction(2);
+    if (k > 0 || is_dirichlet(4)) w(i, j, k) -= correction(4);
+    if ((i + 1 < end && row.neighbor[1] == sentinel) || is_dirichlet(1))
       u(i + 1, j, k) += correction(1);
-    if (j + 1 < ny && row.neighbor[3] == sentinel)
+    if ((j + 1 < ny && row.neighbor[3] == sentinel) || is_dirichlet(3))
       v(i, j + 1, k) += correction(3);
-    if (k + 1 < nz && row.neighbor[5] == sentinel)
+    if ((k + 1 < nz && row.neighbor[5] == sentinel) || is_dirichlet(5))
       w(i, j, k + 1) += correction(5);
   }
   for (const auto [i, j, k] : wet)
