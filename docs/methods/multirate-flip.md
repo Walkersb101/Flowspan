@@ -36,7 +36,7 @@ check this with wet cells on both sides and with air on one side.
 The corrector relaxes the shared normal velocity using the time integral
 of the trace difference. Bounded Aitken relaxation improves iteration
 speed. The stopping test uses the maximum over faces of the absolute
-window-averaged pressure jump, with a default tolerance of 0.006 m²/s²
+window-averaged pressure jump, with a default tolerance of 0.0015 m²/s²
 (configurable on both `advance` and `advance_with_retry`). Its units
 and tolerance stay fixed as the window shrinks. The union intervals
 provide quadrature when the two substep schedules do not coincide.

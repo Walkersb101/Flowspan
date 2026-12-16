@@ -29,14 +29,14 @@ class MultirateSimulation {
   void reset(const Particles &particles);
   MultirateWindowResult advance(double duration_seconds, double left_limit,
                                 double right_limit, int max_iterations = 48,
-                                double pressure_tolerance = 0.006);
+                                double pressure_tolerance = 0.0015);
   // Retry from the same accepted state with shorter windows. The result
   // reports the duration actually accepted.
   MultirateWindowResult advance_with_retry(double duration_seconds,
                                            double left_limit,
                                            double right_limit,
                                            int max_iterations = 48,
-                                           double pressure_tolerance = 0.006);
+                                           double pressure_tolerance = 0.0015);
   double time_seconds() const { return time; }
   const LocalDomain &domain(bool left) const { return *domains[!left]; }
 

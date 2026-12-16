@@ -97,7 +97,7 @@ int main(int argc, char **argv) {
     const int windows = positive_count(argv[4]);
     const double window = (1.0 / 120) / positive_count(argv[5]);
     const double pressure_tolerance =
-        argc == 7 ? positive_number(argv[6]) : 0.006;
+        argc == 7 ? positive_number(argv[6]) : 0.0015;
     flip::MultirateSimulation coupled;
     flip::Simulation reference;
     coupled.reset(initial);

@@ -78,7 +78,7 @@ cannot measure inter-host latency or verify deployment on a cluster.
 Run the in-process multirate wave benchmark with independent local step
 counts. The fifth argument divides the nominal window of 1/120 second, and an
 optional sixth argument sets the interface pressure tolerance in m²/s²
-(default 0.006). A rejected window can be retried at a smaller duration. The
+(default 0.0015). A rejected window can be retried at a smaller duration. The
 CSV reports the actual shared time and step counts and compares probes with a
 time-refined unsplit tank. Both use the deposited-mass projection. The CSV
 reports column-maximum heights and continuous marker-volume heights at the
