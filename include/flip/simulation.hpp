@@ -86,6 +86,7 @@ class Simulation {
 
   void transfer_particles_to_grid();
   void transfer_grid_to_particles(float flip_ratio);
+  void advect_particles(float dt);
 
  private:
   friend class LocalDomain;
@@ -95,7 +96,6 @@ class Simulation {
   void scatter_particles(const Particles &samples);
   std::vector<float> blended_faces;
   void apply_gravity(float dt);
-  void advect_particles(float dt);
   void collide_with_box();
 };
 

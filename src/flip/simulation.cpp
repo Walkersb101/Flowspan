@@ -3,12 +3,39 @@
 #include <omp.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <ranges>
 #include <stdexcept>
 #include <utility>
 
+#include "sim/sampling.hpp"
+
 namespace flip {
+namespace {
+
+std::array<float, 3> sample_velocity(const sim::StaggeredFaces &velocity,
+                                     float x, float y, float z) {
+  const auto sample = [x, y, z](const sim::Field3D &field,
+                                std::array<float, 3> offsets) {
+    const float h = field.lattice.spacing;
+    const auto [i, tx] = sim::clamped_axis(
+        (x - field.lattice.origin[0]) / h - offsets[0], field.lattice.nx);
+    const auto [j, ty] = sim::clamped_axis(
+        (y - field.lattice.origin[1]) / h - offsets[1], field.lattice.ny);
+    const auto [k, tz] = sim::clamped_axis(
+        (z - field.lattice.origin[2]) / h - offsets[2], field.lattice.nz);
+    const int row = field.lattice.nx;
+    const int plane = row * field.lattice.ny;
+    return sim::trilinear(field.values.data(), i + row * j + plane * k, row,
+                          plane, tx, ty, tz);
+  };
+  return {sample(velocity.u, sim::StaggeredFaces::x_offset),
+          sample(velocity.v, sim::StaggeredFaces::y_offset),
+          sample(velocity.w, sim::StaggeredFaces::z_offset)};
+}
+
+}  // namespace
 void MacGrid::clear() {
   for (auto *faces : {&velocity, &previous, &weight})
     for (auto *field : {&faces->u, &faces->v, &faces->w})
@@ -141,16 +168,25 @@ void Simulation::apply_gravity(float dt) {
 
 void Simulation::advect_particles(float dt) {
   const auto count = particles.size();
-#pragma omp parallel if (count >= 16384)
-  {
-    for (auto [positions, velocities] :
-         {std::pair{particles.x.data(), particles.vx.data()},
-          std::pair{particles.y.data(), particles.vy.data()},
-          std::pair{particles.z.data(), particles.vz.data()}}) {
-#pragma omp for simd nowait
-      for (std::size_t i = 0; i < count; ++i)
-        positions[i] += velocities[i] * dt;
-    }
+  const auto &velocity = grid.velocity;
+#pragma omp parallel for if (count >= 16384)
+  for (std::size_t i = 0; i < count; ++i) {
+    const float x = particles.x[i];
+    const float y = particles.y[i];
+    const float z = particles.z[i];
+    const auto k1 = sample_velocity(velocity, x, y, z);
+    const auto k2 =
+        sample_velocity(velocity, x + 0.5f * dt * k1[0], y + 0.5f * dt * k1[1],
+                        z + 0.5f * dt * k1[2]);
+    const auto k3 =
+        sample_velocity(velocity, x + 0.5f * dt * k2[0], y + 0.5f * dt * k2[1],
+                        z + 0.5f * dt * k2[2]);
+    const auto k4 = sample_velocity(velocity, x + dt * k3[0], y + dt * k3[1],
+                                    z + dt * k3[2]);
+    constexpr float sixth = 1.0f / 6.0f;
+    particles.x[i] = x + dt * sixth * (k1[0] + 2 * k2[0] + 2 * k3[0] + k4[0]);
+    particles.y[i] = y + dt * sixth * (k1[1] + 2 * k2[1] + 2 * k3[1] + k4[1]);
+    particles.z[i] = z + dt * sixth * (k1[2] + 2 * k2[2] + 2 * k3[2] + k4[2]);
   }
 }
 

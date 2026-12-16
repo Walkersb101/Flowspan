@@ -133,18 +133,17 @@ TEST_CASE("Multirate FLIP projects both orders of a noninteger ratio",
 TEST_CASE("Rejected multirate window preserves accepted marker ownership",
           "[multirate]") {
   constexpr double window = 1.0 / 128;
-  auto initial = pool(0);
+  auto initial = pool(0.05f);
   const auto i = initial.size();
-  initial.resize(i + 2);
-  initial.x[i] = initial.x[i + 1] = 0.4999999f;
-  initial.y[i] = initial.y[i + 1] = 0.015625f;
-  initial.z[i] = initial.z[i + 1] = 0.015625f;
-  initial.vx[i] = 0.02f;
-  initial.vx[i + 1] = -0.02f;
+  initial.resize(i + 1);
+  initial.x[i] = 0.4999999f;
+  initial.y[i] = 0.015625f;
+  initial.z[i] = 0.015625f;
+  initial.vx[i] = 0.05f;
   flip::MultirateSimulation retry, clean;
   retry.reset(initial);
   clean.reset(initial);
-  const auto result = retry.advance(window, window / 2, window / 3, 1, 1e-12);
+  const auto result = retry.advance(window, window / 2, window / 3, 2, 1e-12);
   REQUIRE_FALSE(result.accepted);
   REQUIRE(result.crossings > 0);
   REQUIRE(retry.time_seconds() == 0);
