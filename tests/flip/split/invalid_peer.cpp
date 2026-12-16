@@ -152,42 +152,35 @@ TEST_CASE("Split advection rejects local and peer nonfinite state",
 TEST_CASE("Split projection rejects nonfinite local and peer sources",
           "[split][invalid-peer]") {
   for (bool local_fault : {false, true}) {
-    // A full tank supplies sufficient storage; batch one aliases the split
-    // pressure layout, while wider batches copy masks from the grid layout.
     flip::MacGrid grid;
-    grid.cell_types[flip::pressure_batch == 1 ? (n + 1) * pressure_width + 1
-                                              : grid.pressure.index(1, 1, 1)] =
-        flip::CellType::fluid;
+    grid.cell_types[grid.pressure.index(1, 1, 1)] = flip::CellType::fluid;
     if (local_fault) grid.velocity.u(2, 1, 1) = not_a_number;
-    std::vector<float> scaled_pressure_scratch;
-    LocalProjection projection(grid, true, scaled_pressure_scratch);
+    LocalProjection projection(grid, true);
     ControlledPeer peer;
     peer.inject = [local_fault](Stage stage, auto &payload) {
       if (stage == Stage::convergence)
-        reply(payload, std::array{1.0f, local_fault ? 0.0f : infinity});
+        reply(payload,
+              std::array{1.0, 0.0, 0.0, local_fault ? 0.0 : double(infinity)});
     };
     sim::sync::StepExchange exchange(peer, 0, true);
     CHECK_THROWS_WITH(projection.solve(0.01f, exchange),
                       "Nonfinite split pressure source");
-    if (local_fault) CHECK(projection.max_divergence() == infinity);
+    if (local_fault) CHECK(projection.max_divergence() == double(infinity));
   }
 }
 
 TEST_CASE("Split projection rejects a nonfinite peer residual",
           "[split][invalid-peer]") {
   flip::MacGrid grid;
-  grid.cell_types[flip::pressure_batch == 1 ? (n + 1) * pressure_width + 1
-                                            : grid.pressure.index(1, 1, 1)] =
-      flip::CellType::fluid;
+  grid.cell_types[grid.pressure.index(1, 1, 1)] = flip::CellType::fluid;
   grid.velocity.u(2, 1, 1) = 1;
-  std::vector<float> scaled_pressure_scratch;
-  LocalProjection projection(grid, true, scaled_pressure_scratch);
+  LocalProjection projection(grid, true);
   ControlledPeer peer;
   bool residual_requested = false;
   peer.inject = [&](Stage stage, auto &payload) {
-    if (stage == Stage::convergence && payload.size() == sizeof(float)) {
+    if (stage == Stage::convergence && payload.size() == sizeof(double)) {
       residual_requested = true;
-      reply(payload, std::array{infinity});
+      reply(payload, std::array{double(infinity)});
     }
   };
   sim::sync::StepExchange exchange(peer, 0, true);

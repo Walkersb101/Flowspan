@@ -14,7 +14,6 @@
 #include <string_view>
 #include <vector>
 
-#include "flip/pressure_batch.hpp"
 #include "flip/split.hpp"
 #include "mpi/exchange.hpp"
 #include "scenario.hpp"
@@ -32,11 +31,10 @@ std::size_t bounded_capacity(sim::sync::Stage stage) {
   constexpr std::size_t n = flip::MacGrid::resolution;
   switch (stage) {
     case sim::sync::Stage::pressure:
-      return split_header_bytes +
-             2 * flip::pressure_batch * n * n * (sizeof(float) + 1);
+      return split_header_bytes + n * n * sizeof(double);
     case sim::sync::Stage::convergence:
       return split_header_bytes +
-             std::max(2 * sizeof(float), sizeof(std::uint32_t));
+             std::max(4 * sizeof(double), sizeof(std::uint32_t));
     case sim::sync::Stage::diagnostics:
       return split_header_bytes + 7 * sizeof(double);
     default:
@@ -258,7 +256,6 @@ bool run(Scenario scenario, const Options &options, int rank) {
                 << times[0] << " step_seconds " << times[1] << " peak_rss_kib "
                 << counts[5] << '\n';
     }
-    std::cout << "  pressure_batch " << flip::pressure_batch << '\n';
     if (reference) std::cout << "  verification PASS\n";
   }
   return true;
@@ -272,14 +269,6 @@ int drive(int argc, char **argv, int rank) {
       std::cerr << "flip_mpi_wave requires exactly two MPI ranks\n";
     return 2;
   }
-
-  // Check the compiled protocol width before any rank enters the solver.
-  const int batch = flip::pressure_batch;
-  std::array<int, 2> batches{};
-  check_mpi(
-      MPI_Allgather(&batch, 1, MPI_INT, batches.data(), 1, MPI_INT, world));
-  if (batches[0] != batches[1])
-    throw std::runtime_error("MPI peers use incompatible pressure batch sizes");
 
   std::array<int, 3> args{};
   if (rank == 0) {

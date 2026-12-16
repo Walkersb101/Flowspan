@@ -18,6 +18,18 @@ void MacGrid::clear() {
   std::ranges::fill(cell_types, CellType::air);
 }
 
+void MacGrid::enforce_walls() {
+  for (int k = 0; k < cells.nz; ++k) {
+    for (int j = 0; j < cells.ny; ++j)
+      velocity.u(0, j, k) = velocity.u(cells.nx, j, k) = 0.0f;
+    for (int i = 0; i < cells.nx; ++i)
+      velocity.v(i, 0, k) = velocity.v(i, cells.ny, k) = 0.0f;
+  }
+  for (int j = 0; j < cells.ny; ++j)
+    for (int i = 0; i < cells.nx; ++i)
+      velocity.w(i, j, 0) = velocity.w(i, j, cells.nz) = 0.0f;
+}
+
 Simulation::Simulation() { reset(); }
 
 void Simulation::reset() { reset(initial); }
@@ -52,23 +64,17 @@ void Simulation::reset(const Scenario &scenario) {
   timings = {};
 }
 
-void Simulation::step(float dt) { step(dt, false); }
-
-void Simulation::step_reference(float dt) { step(dt, true); }
-
-void Simulation::step(float dt, bool use_deposited_mass) {
+void Simulation::step(float dt) {
   if (!std::isfinite(dt) || dt <= 0.0f)
     throw std::invalid_argument("Time step must be finite and positive");
   if (!(flip_ratio >= 0 && flip_ratio <= 1))
     throw std::invalid_argument("FLIP ratio must be between zero and one");
 
   double start = omp_get_wtime();
-  transfer_particles_to_grid(!use_deposited_mass);
+  transfer_particles_to_grid();
   grid.enforce_walls();
-  // In the matching-mass path, every face sampled by a marker has a
-  // deposited weight at that marker's unchanged position. Extrapolation
-  // can overwrite a participating face and break transfer adjointness.
-  if (!use_deposited_mass) grid.extrapolate_from_stencils();
+  // Every face sampled by a marker has a deposited weight at that marker's
+  // unchanged position. Omitting extrapolation preserves transfer adjointness.
   grid.previous.u.values = grid.velocity.u.values;
   grid.previous.v.values = grid.velocity.v.values;
   grid.previous.w.values = grid.velocity.w.values;
@@ -79,14 +85,10 @@ void Simulation::step(float dt, bool use_deposited_mass) {
   timings.gravity_ms = (omp_get_wtime() - start) * 1000;
 
   start = omp_get_wtime();
-  if (use_deposited_mass)
-    grid.project_with_deposited_mass(dt);
-  else
-    grid.project(dt);
+  grid.project(dt);
   timings.projection_ms = (omp_get_wtime() - start) * 1000;
 
   start = omp_get_wtime();
-  if (!use_deposited_mass) grid.extrapolate_from_stencils();
   transfer_grid_to_particles(flip_ratio);
   timings.grid_to_particle_ms = (omp_get_wtime() - start) * 1000;
 

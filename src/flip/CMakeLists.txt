@@ -1,8 +1,6 @@
 add_library(flip_core
     simulation.cpp
     transfer.cpp
-    extrapolation.cpp
-    projection.cpp
     deposited_mass_projection.cpp
     piston_projection.cpp
 )
@@ -19,7 +17,6 @@ add_library(flip_split
     split/split_simulation.cpp
 )
 target_link_libraries(flip_split PUBLIC flip_core sim_sync)
-target_compile_definitions(flip_split PUBLIC FLIP_PRESSURE_BATCH=${FLIP_PRESSURE_BATCH})
 
 foreach(target IN ITEMS flip_core flip_split)
     if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")

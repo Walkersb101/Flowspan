@@ -98,10 +98,6 @@ void gather(const Particles &particles, std::vector<float> &velocity,
 }  // namespace
 
 void Simulation::transfer_particles_to_grid() {
-  transfer_particles_to_grid(false);
-}
-
-void Simulation::transfer_particles_to_grid(bool prepare_extrapolation) {
   particles.validate();
   constexpr float largest = std::numeric_limits<float>::max();
   int invalid = 0;
@@ -121,11 +117,10 @@ void Simulation::transfer_particles_to_grid(bool prepare_extrapolation) {
     throw std::invalid_argument(
         "Transfer requires in-domain positions and finite velocities");
 
-  scatter_particles(particles, prepare_extrapolation);
+  scatter_particles(particles);
 }
 
-void Simulation::scatter_particles(const Particles &samples,
-                                   bool prepare_extrapolation) {
+void Simulation::scatter_particles(const Particles &samples) {
   const auto &cells = grid.cells;
   const auto cell_index = [&](float coordinate, int axis, int count) {
     return std::clamp(
@@ -156,9 +151,6 @@ void Simulation::scatter_particles(const Particles &samples,
                                               cell_index(z, 2, cells.nz));
         grid.cell_types[cell] = CellType::fluid;
       }
-      // The stencil depends only on cell markers, so the three face transfers
-      // can continue.
-      if (prepare_extrapolation) grid.prepare_extrapolation();
     }
   }
 }

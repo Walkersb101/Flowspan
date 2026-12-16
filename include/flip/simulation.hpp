@@ -23,8 +23,8 @@ struct MacGrid {
   sim::StaggeredFaces velocity{cells};
   sim::StaggeredFaces previous{cells};
   sim::StaggeredFaces weight{cells};
-  // Kinematic pressure after free-surface projection. The weighted
-  // reference uses the mean wet-cell mass as the density scale.
+  // Kinematic pressure after free-surface projection, using the mean wet-cell
+  // deposited mass as the density scale.
   Field3D pressure{cells};
   Field3D divergence{cells};
   // Cell markers use the same x-fastest indexing as pressure.
@@ -32,13 +32,9 @@ struct MacGrid {
       std::vector<CellType>(pressure.values.size(), CellType::air);
   void clear();
   void enforce_walls();
-  void extrapolate();
-  void prepare_extrapolation();
-  // Reuse the preceding extrapolation stencils while cell_types is unchanged.
-  void extrapolate_from_stencils();
+  // Deposited-mass free-surface pressure projection using the face weights
+  // from deposition on the current particle positions.
   void project(float dt);
-  // Uses the face weights from deposition on the current particle positions.
-  void project_with_deposited_mass(float dt);
   // Pressure projection for a fully wetted chamber; positions in x are
   // reconstructed from the prescribed piston and outlet for this step.
   PistonProjectionResult project(double dt, const PistonBoundary &boundary,
@@ -50,19 +46,6 @@ struct MacGrid {
  private:
   friend class Simulation;
   explicit MacGrid(sim::Lattice3D geometry) : cells(geometry) {}
-
-  struct PressureStencil {
-    int cell;
-    int diagonal;
-    std::array<int, 6> neighbors;
-  };
-  std::array<std::vector<PressureStencil>, 2> pressure_stencils;
-
-  struct ExtrapolationStencil {
-    int face;
-    unsigned samples;
-  };
-  std::array<std::vector<ExtrapolationStencil>, 3> extrapolation_stencils;
 };
 
 struct Diagnostics {
@@ -99,8 +82,6 @@ class Simulation {
   void reset(const Scenario &scenario);
   const Scenario &scenario() const { return initial; }
   void step(float dt);
-  // Energy-consistent transfer and projection for the independent reference.
-  void step_reference(float dt);
   Diagnostics diagnostics() const;
 
   void transfer_particles_to_grid();
@@ -111,9 +92,7 @@ class Simulation {
   friend class MultirateSimulation;
   explicit Simulation(sim::Lattice3D geometry) : grid(geometry) {}
   Scenario initial;
-  void step(float dt, bool use_deposited_mass);
-  void transfer_particles_to_grid(bool prepare_extrapolation);
-  void scatter_particles(const Particles &samples, bool prepare_extrapolation);
+  void scatter_particles(const Particles &samples);
   std::vector<float> blended_faces;
   void apply_gravity(float dt);
   void advect_particles(float dt);

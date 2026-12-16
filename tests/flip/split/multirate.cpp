@@ -205,7 +205,7 @@ TEST_CASE("Multirate FLIP couples fully wet domains with nonzero seam flow",
   reference.particles = initial;
   reference.flip_ratio =
       flip::timestep_flip_ratio(0.95f, static_cast<float>(window));
-  reference.step_reference(static_cast<float>(window));
+  reference.step(static_cast<float>(window));
 
   flip::MultirateSimulation equal;
   equal.reset(initial);
@@ -241,7 +241,7 @@ TEST_CASE("Multirate FLIP couples a sealed domain with a free-surface peer",
   reference.particles = left_initial;
   reference.flip_ratio =
       flip::timestep_flip_ratio(0.95f, static_cast<float>(window));
-  reference.step_reference(static_cast<float>(window));
+  reference.step(static_cast<float>(window));
 
   flip::MultirateSimulation equal;
   equal.reset(left_initial);
@@ -306,7 +306,7 @@ TEST_CASE(
   reference.flip_ratio =
       flip::timestep_flip_ratio(0.95f, static_cast<float>(window));
   for (int step = 0; step < 6; ++step)
-    reference.step_reference(static_cast<float>(window));
+    reference.step(static_cast<float>(window));
 
   auto run = [&](double tolerance) {
     flip::MultirateSimulation sim;

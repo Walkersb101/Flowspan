@@ -35,7 +35,7 @@ TEST_CASE("Steps reject invalid time steps and mismatched arrays",
 TEST_CASE("Gravity updates velocity before advection", "[simulation]") {
   flip::Simulation simulation;
   simulation.particles.resize(1);
-  constexpr float position = 16.25f * flip::MacGrid::spacing;
+  constexpr float position = 16.5f * flip::MacGrid::spacing;
   simulation.particles.x[0] = position;
   simulation.particles.y[0] = position;
   simulation.particles.z[0] = position;

@@ -49,16 +49,6 @@ int record_abort(MPI_Comm, int code) {
   return MPI_SUCCESS;
 }
 
-int allgather(const void *send, int send_count, MPI_Datatype send_type,
-              void *receive, int receive_count, MPI_Datatype receive_type,
-              MPI_Comm comm) {
-  const int status = MPI_Allgather(send, send_count, send_type, receive,
-                                   receive_count, receive_type, comm);
-  if (status == MPI_SUCCESS && fault == "batch")
-    ++static_cast<int *>(receive)[1];
-  return status;
-}
-
 int allreduce(const void *send, void *receive, int count, MPI_Datatype type,
               MPI_Op operation, MPI_Comm comm) {
   ++verification_calls;
@@ -89,7 +79,6 @@ int get_usage(int who, rusage *usage) {
 #define MPI_Comm_rank comm_rank
 #define MPI_Finalize finalize
 #define MPI_Abort record_abort
-#define MPI_Allgather allgather
 #define MPI_Allreduce allreduce
 #define MPI_Barrier barrier
 #define getrusage get_usage
@@ -97,7 +86,6 @@ int get_usage(int who, rusage *usage) {
 #undef getrusage
 #undef MPI_Barrier
 #undef MPI_Allreduce
-#undef MPI_Allgather
 #undef MPI_Abort
 #undef MPI_Finalize
 #undef MPI_Comm_rank
@@ -319,9 +307,6 @@ void run_test() {
     check_entry({}, 2, {}, "flip_mpi_wave rank -1:", true);
   } else if (fault == "thread") {
     check_entry({}, 2, {}, "MPI_THREAD_FUNNELED is required", true);
-  } else if (fault == "batch") {
-    check_entry({}, 2, {}, "MPI peers use incompatible pressure batch sizes",
-                true);
   } else if (fault == "unknown") {
     check_entry({"rest", "1"}, 2, {}, "unknown failure", true);
   } else if (fault == "rss") {

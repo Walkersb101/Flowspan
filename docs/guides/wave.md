@@ -20,29 +20,18 @@ right domain. Two columns of neighbouring data support particle transfer
 and velocity interpolation. Stable particle IDs preserve deposition order
 when particles move between domains.
 
-The pressure solve can use a wider region independently. Set
-`FLIP_PRESSURE_BATCH` at configure time to 1, 2, 4 or 8 red-black sweeps
-per exchange. The default is 1. Each sweep needs two columns. For example, to try eight
-pressure columns and four sweeps per exchange, run
-
-```sh
-cmake --preset headless-release -B build/batch4 -DFLIP_BUILD_MPI=ON -DFLIP_PRESSURE_BATCH=4
-cmake --build build/batch4 -j 6
-OMP_NUM_THREADS=4 ./build/batch4/flip_wave build/batch4/wave.csv all
-OMP_NUM_THREADS=1 mpiexec -n 2 ./build/batch4/flip_mpi_wave all 288 --verify
-```
-
-The ranks exchange the pressure source once per active solve. Wider batches
-also exchange the extended wet mask. After each colour update, the outermost
-column of neighbouring values can no longer be used for another update.
-The solver shrinks the region it updates by one column and refreshes the
-halo at the end of the batch. The residual check still runs every eight
-sweeps. Both ranks must use the same batch size.
+The pressure solve runs diagonally preconditioned conjugate gradients in the
+deposited-mass metric across both halves. Each CG iteration exchanges the seam
+search-direction column in `Stage::pressure` and two global scalar reductions
+in `Stage::convergence` (using deterministic left-then-right addition so MPI
+matches the in-process split solver bit-for-bit), followed by one final seam
+exchange of the converged pressure before applying the velocity correction.
 
 The right domain predicts wet interface velocities before accepting the
-left domain's values. The benchmark requires zero absolute difference in
-these predictions, particle positions and velocities, and probe heights
-against the matched reference. See the [cluster milestone](../research/coupling-roadmap.md#f1b-run-the-same-tank-in-two-processes).
+left domain's values. The benchmark requires zero seam velocity mismatch and
+tight double-precision ULP tolerances on particle positions, velocities, and
+probe heights against the unsplit reference. See the
+[cluster milestone](../research/coupling-roadmap.md#f1b-run-the-same-tank-in-two-processes).
 
 ## Two-process split tank
 

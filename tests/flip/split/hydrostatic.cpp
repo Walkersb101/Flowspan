@@ -23,9 +23,10 @@ TEST_CASE("A resting pool transmits hydrostatic pressure without flow",
   split.reset(seed.particles);
   split.step(dt);
 
-  // The first air cell center has p = 0. At unit density the wet rows
-  // therefore carry g*h, 2*g*h, ..., layers*g*h over strips of area h*1.
-  constexpr double impulse = dt * 9.81 * h * h * layers * (layers + 1) / 2;
+  // With deposited-mass projection, the top wet/air face carries half the
+  // interior face mass, placing p = 0 at the free surface y = layers * h.
+  // The wet rows therefore carry 0.5*g*h, 1.5*g*h, ..., (layers - 0.5)*g*h.
+  constexpr double impulse = dt * 9.81 * h * h * layers * layers / 2;
   REQUIRE(split.pressure_impulse() == Catch::Approx(impulse).epsilon(0.002));
   REQUIRE(std::abs(split.volume_flux()) < 1e-8);
   REQUIRE(split.flux_mismatch() < 1e-5);

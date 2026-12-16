@@ -4,18 +4,18 @@
 
 [Simulation::step](../../src/flip/simulation.cpp) coordinates the timestep.
 [Transfer](../../src/flip/transfer.cpp) contains both directions of particle-grid
-exchange. [Extrapolation](../../src/flip/extrapolation.cpp) builds and applies
-velocity stencils. [Projection](../../src/flip/projection.cpp) enforces box walls
-and solves for free-surface pressure.
+exchange. [Projection](../../src/flip/deposited_mass_projection.cpp) solves for
+free-surface pressure in the deposited-mass metric.
 
 Each call to `Simulation::step(dt)` performs these stages.
 
 1. Classify cells and accumulate weighted particle velocities on staggered faces.
-2. Set wall-normal velocities to zero, extrapolate into air, and save the face velocities.
+2. Set wall-normal velocities to zero and save the face velocities.
 3. Apply gravity to interior vertical faces touching fluid.
-4. Solve for pressure and subtract its gradient to reduce fluid divergence.
-5. Extrapolate again and blend the sampled grid velocity (PIC) with the particle's
-   old velocity plus the sampled grid change (FLIP).
+4. Solve for pressure in the deposited-mass metric and subtract its gradient to
+   reduce fluid divergence.
+5. Blend the sampled grid velocity (PIC) with the particle's old velocity plus
+   the sampled grid change (FLIP).
 6. Advect particles and handle collisions with the box.
 
 Each step rebuilds the cell markers, face velocities, and transfer weights from
@@ -24,14 +24,6 @@ cells are air. Trilinear weights are clamped at the domain edges. Each face
 stores the weighted mean of its contributing particle velocities, or zero if
 it has no contributors. The unit cube includes its boundary points, and the
 transfer rejects out-of-domain positions and non-finite velocities.
-
-Pressure uses unit density, zero air pressure, and impermeable box walls.
-Each step groups fluid cells by checkerboard color and records their six
-neighbors. Red-black successive over-relaxation updates only those cells,
-with a barrier between colors. The relaxation factor is 1.75 for grids up
-to a quarter full and 1.9 for denser grids. Every eight sweeps the solver checks whether maximum
-residual is below 1e-4 or 1e-5 times its initial value. It stops after at most
-256 sweeps. The displayed divergence shows the remaining error.
 
 ## Data layout and parallel kernels
 
@@ -92,11 +84,7 @@ Particle-to-grid transfer runs up to four OpenMP sections. One section owns the 
 and one owns each of the three face-velocity components and its weights. Each
 section visits particles in the same order at every thread count. Velocity
 sums and weights are accumulated together for adjacent faces. Small particle
-sets run serially to avoid starting a team. During a timestep the cell-marker
-section also builds extrapolation masks while the other sections scatter.
-The masks identify neighbors in fluid for each destination face in air.
-Projection changes the velocities while preserving cell classifications, so
-the second pass reuses those masks with the updated values.
+sets run serially to avoid starting a team.
 
 The viewer starts with a fixed `1/120` second step, adjustable in ImGui, and limits catch-up work to eight
 steps per frame. Under load it discards excess wall time to keep controls usable.
@@ -113,7 +101,8 @@ References: [raylib](https://github.com/raysan5/raylib),
 
 ## Deposited-mass projection
 
-The independent wave reference projects in the metric defined by deposited
+All FLIP paths (`Simulation::step`, `LocalDomain::step` / `SplitSimulation`,
+and `MultirateSimulation`) project in the metric defined by deposited
 face mass. The particle-to-grid transfer sums the interpolation weights
 $w_f$ on each face and divides the face momentum by $w_f$. The projection
 uses the same weights. For a wet cell, let $q$ be the pressure multiplier
@@ -136,14 +125,14 @@ $\bar w$ is the deposited mass per wet cell in units of marker mass.
 
 Grid-to-particle transfer samples the same positions used for deposition.
 Every sampled face with positive interpolation weight therefore has
-deposited support. The reference omits extrapolation during this transfer
-so a stencil cannot overwrite a participating face. The positions then
-advance ballistically as in the other unsplit step.
+deposited support. Extrapolation is omitted so a stencil cannot overwrite a
+participating face and break transfer adjointness. The positions then advance
+ballistically.
 
-The independent wave control and both F2 domains call the same pressure
-operator. The F2 call supplies the owned cell bounds and a prescribed
-normal velocity at the seam. F1 still uses the uniform metric in both
-solvers for its exact-match comparison. See
-[multirate FLIP](multirate-flip.md) for the seam equations and
-[reference resolution](../verification/reference-resolution.md) for the
-reference verification.
+Both split-tank and multirate domains solve the same discrete deposited-mass
+pressure operator. The split-tank solver runs diagonally preconditioned
+conjugate gradients across the seam over `StepExchange`, using deterministic
+left-then-right scalar reductions so the MPI driver matches the in-process
+split solver bit-for-bit. See [multirate FLIP](multirate-flip.md) for the seam
+equations and [reference resolution](../verification/reference-resolution.md)
+for the reference verification.

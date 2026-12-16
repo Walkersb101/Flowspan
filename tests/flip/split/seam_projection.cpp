@@ -128,7 +128,7 @@ TEST_CASE("Half-cell pressure traces recover the unsplit projection",
     initial.velocity.v(half - 1, j, k) = 0.3f;
     constexpr float dt = 1.f / 240;
     auto global = initial;
-    global.project_with_deposited_mass(dt);
+    global.project(dt);
     REQUIRE(std::abs(global.velocity.u(half, j, k)) > 0.01f);
     std::array<float, n * n> seam{};
     const int face = k * n + j;
@@ -180,7 +180,7 @@ TEST_CASE("Sealed seam projection aligns gauges with the unsplit solver",
     initial.enforce_walls();
     constexpr float dt = 1.0f / 120.0f;
     auto global = initial;
-    global.project_with_deposited_mass(dt);
+    global.project(dt);
 
     std::array<float, n * n> seam{};
     double mean_u = 0;

@@ -7,7 +7,6 @@
 #include <stdexcept>
 #include <utility>
 
-#include "free_surface_projection.hpp"
 #include "pressure_cg.hpp"
 
 namespace flip {
@@ -150,8 +149,8 @@ bool project_deposited_mass(MacGrid &grid, float dt, int begin, int end,
     }
   }
   if (!pressure_cg::solve(q, std::move(rhs), multiply, inverse_diagonal, sealed,
-                          gauge, free_surface::absolute_tolerance * 0.25, 2048,
-                          warm_start))
+                          gauge, projection_tolerance,
+                          projection_max_iterations, warm_start))
     return false;
 
   // The flux correction uses the same face mass as the pressure equation.
@@ -184,7 +183,7 @@ bool project_deposited_mass(MacGrid &grid, float dt, int begin, int end,
   return true;
 }
 
-void MacGrid::project_with_deposited_mass(float dt) {
+void MacGrid::project(float dt) {
   if (!(dt > 0 && std::isfinite(dt)))
     throw std::invalid_argument("Time step must be finite and positive");
   enforce_walls();

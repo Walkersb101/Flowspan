@@ -14,7 +14,7 @@ TEST_CASE(
   grid.weight.v(0, 1, 0) = 2;
   grid.weight.w(0, 0, 1) = 4;
 
-  grid.project_with_deposited_mass(1.0f / 240);
+  grid.project(1.0f / 240);
   // The three free faces carry flux updates in the ratio 1 : 1/2 : 1/4.
   CHECK(grid.velocity.u(1, 0, 0) == Catch::Approx(3. / 7));
   CHECK(grid.velocity.v(0, 1, 0) == Catch::Approx(-2. / 7));
@@ -32,7 +32,7 @@ TEST_CASE("The reference projection keeps a hydrostatic pool at rest",
   pool.velocity = {};
   sim.reset(pool);
 
-  for (int step = 0; step < 4; ++step) sim.step_reference(1.0f / 9600);
+  for (int step = 0; step < 4; ++step) sim.step(1.0f / 9600);
   const auto result = sim.diagnostics();
   CHECK(result.max_abs_divergence < 5e-5f);
   CHECK(result.max_speed < 1e-5f);
@@ -62,7 +62,7 @@ TEST_CASE("Deposited-mass projection does not amplify frozen marker energy",
   sim.grid.previous.u.values = sim.grid.velocity.u.values;
   sim.grid.previous.v.values = sim.grid.velocity.v.values;
   sim.grid.previous.w.values = sim.grid.velocity.w.values;
-  sim.grid.project_with_deposited_mass(1.0f / 240);
+  sim.grid.project(1.0f / 240);
   sim.transfer_grid_to_particles(1);
   CHECK(energy() <= initial);
   CHECK(sim.diagnostics().max_abs_divergence < 1e-4f);

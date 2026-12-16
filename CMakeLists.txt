@@ -8,12 +8,6 @@ option(FLIP_NATIVE "Optimize for this machine's CPU (binary is not portable)" OF
 option(FLIP_COVERAGE "Instrument project C++ for GCC coverage reports" OFF)
 option(FLIP_SANITIZERS "Enable address and undefined behavior checks" OFF)
 
-set(FLIP_PRESSURE_BATCH "1" CACHE STRING "Red-black sweeps between pressure exchanges")
-set_property(CACHE FLIP_PRESSURE_BATCH PROPERTY STRINGS 1 2 4 8)
-if(NOT FLIP_PRESSURE_BATCH MATCHES "^(1|2|4|8)$")
-    message(FATAL_ERROR "FLIP_PRESSURE_BATCH must be 1, 2, 4 or 8")
-endif()
-
 # Keep the command-line tools, tests and viewer in the preset build directory.
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
 

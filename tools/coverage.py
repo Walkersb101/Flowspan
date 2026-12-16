@@ -22,10 +22,10 @@ def run(*args):
 # simulations collect application coverage with optimized, uninstrumented
 # kernels. The same kernels are instrumented in the Debug suite above.
 run("cmake", "--preset", "debug", "-B", out, "-DFLIP_BUILD_MPI=ON",
-    "-DFLIP_COVERAGE=ON", "-DFLIP_PRESSURE_BATCH=4", "-DBUILD_TESTING=ON")
+    "-DFLIP_COVERAGE=ON", "-DBUILD_TESTING=ON")
 run("cmake", "--build", out, "-j", jobs)
 run("cmake", "--preset", "headless-release", "-B", fast, "-DBUILD_TESTING=OFF",
-    "-DFLIP_PRESSURE_BATCH=4", "-DFLIP_COVERAGE=OFF", "-DFLIP_CLI_COVERAGE=ON")
+    "-DFLIP_COVERAGE=OFF", "-DFLIP_CLI_COVERAGE=ON")
 run("cmake", "--build", fast, "-j", jobs, "--target", "flip_headless", "flip_wave")
 for counters in out.rglob("*.gcda"):
     counters.unlink()

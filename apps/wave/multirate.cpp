@@ -64,7 +64,7 @@ void run_reference(Case selected, int steps_per_sample, int samples) {
                "left_volume_reference,right_volume_reference\n"
             << std::setprecision(12);
   for (int i = 0; i < samples; ++i) {
-    for (int j = 0; j < steps_per_sample; ++j) reference.step_reference(dt);
+    for (int j = 0; j < steps_per_sample; ++j) reference.step(dt);
     flip::wave::Measurement expected;
     expected.add(reference.particles);
     const auto diagnostics = reference.diagnostics();
@@ -129,7 +129,7 @@ int main(int argc, char **argv) {
           2 * std::max(step.local_steps[0], step.local_steps[1]);
       const float dt = static_cast<float>(step.duration_seconds / fine_steps);
       reference.flip_ratio = flip::timestep_flip_ratio(0.95f, dt);
-      for (std::size_t j = 0; j < fine_steps; ++j) reference.step_reference(dt);
+      for (std::size_t j = 0; j < fine_steps; ++j) reference.step(dt);
       flip::wave::Measurement actual, expected;
       actual.add(coupled.domain(true).particles(), -1);
       actual.add(coupled.domain(false).particles(), 1);

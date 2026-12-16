@@ -39,30 +39,23 @@ void LocalDomain::step(float dt, Exchange &transport) {
     std::vector<Marker> ghosts;
     exchange.swap(Stage::particles, std::span<const Marker>{nearby}, ghosts);
     simulation.scatter_particles(
-        deposition_markers(owned, particle_ids, ghosts, is_left), false);
+        deposition_markers(owned, particle_ids, ghosts, is_left));
   }
 
   exchange_masks(grid, is_left, exchange);
-  grid.prepare_extrapolation();
   grid.enforce_walls();
-  exchange_velocity(grid, is_left, exchange);
-  grid.extrapolate_from_stencils();
   exchange_velocity(grid, is_left, exchange);
   grid.previous.u.values = grid.velocity.u.values;
   grid.previous.v.values = grid.velocity.v.values;
   grid.previous.w.values = grid.velocity.w.values;
   simulation.apply_gravity(dt);
-  // Extrapolation never targets an outer wall. As in the unsplit solve,
-  // zero wall faces again before forming the pressure source.
   grid.enforce_walls();
   exchange_velocity(grid, is_left, exchange);
 
-  LocalProjection projection(grid, is_left, scaled_pressure_scratch);
+  LocalProjection projection(grid, is_left);
   const auto projected = projection.solve(dt, exchange);
   const double mismatch = exchange_velocity(grid, is_left, exchange);
   const double divergence = projection.max_divergence();
-  grid.extrapolate_from_stencils();
-  exchange_velocity(grid, is_left, exchange);
 
   // Delay publishing migrated particles and diagnostics until both peers
   // complete the step. A retry rebuilds the entire working grid.

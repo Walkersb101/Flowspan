@@ -6,7 +6,6 @@
 #include <stdexcept>
 #include <vector>
 
-#include "flip/pressure.hpp"
 #include "flip/simulation.hpp"
 
 TEST_CASE("Fields use x-fastest indexing", "[grid]") {
@@ -120,52 +119,4 @@ TEST_CASE("Pressure projection removes fluid divergence and closes the walls",
     REQUIRE_THAT(grid.divergence(i, 0, 0),
                  Catch::Matchers::WithinAbs(divergence, 1e-6));
   }
-}
-
-TEST_CASE("Grid velocities extrapolate into nearby unweighted faces",
-          "[grid]") {
-  flip::Simulation simulation;
-  auto &particles = simulation.particles;
-  auto &grid = simulation.grid;
-  constexpr float h = flip::MacGrid::spacing;
-  particles.resize(1);
-  particles.x[0] = particles.y[0] = particles.z[0] = 8.5f * h;
-  particles.vx[0] = 2;
-  particles.vy[0] = -3;
-  particles.vz[0] = 4;
-  simulation.transfer_particles_to_grid();
-  REQUIRE(grid.weight.u(10, 8, 8) == 0);
-  REQUIRE(grid.weight.v(8, 10, 8) == 0);
-  REQUIRE(grid.weight.w(8, 8, 10) == 0);
-
-  grid.extrapolate();
-
-  REQUIRE(grid.velocity.u(9, 8, 8) == 2);
-  REQUIRE(grid.velocity.v(8, 9, 8) == -3);
-  REQUIRE(grid.velocity.w(8, 8, 9) == 4);
-  REQUIRE(grid.velocity.u(10, 8, 8) == 2);
-  REQUIRE(grid.velocity.v(8, 10, 8) == -3);
-  REQUIRE(grid.velocity.w(8, 8, 10) == 4);
-  REQUIRE(grid.velocity.u(9, 9, 9) == 2);
-
-  // The second pass uses the same neighbors with the newly projected
-  // velocities.
-  grid.velocity.u(9, 8, 8) = 7;
-  grid.extrapolate_from_stencils();
-  REQUIRE(grid.velocity.u(9, 9, 9) == 7);
-
-  // A new classification must discard the old surface.
-  std::ranges::fill(grid.cell_types, flip::CellType::air);
-  grid.velocity.u(9, 9, 9) = 0;
-  grid.extrapolate();
-  REQUIRE(grid.velocity.u(9, 9, 9) == 0);
-}
-
-TEST_CASE("Kinematic pressure has the same scale across projections",
-          "[grid][projection]") {
-  // A kinematic pressure of 8 m²/s² gives q = 4, 2, and 16 s⁻¹
-  // for these timestep and spacing pairs.
-  CHECK(flip::kinematic_pressure_from_scaled(4, 0.25f, 0.03125f) == 8);
-  CHECK(flip::kinematic_pressure_from_scaled(2, 0.25f, 0.015625f) == 8);
-  CHECK(flip::kinematic_pressure_from_scaled(16, 0.125f, 0.03125f) == 8);
 }

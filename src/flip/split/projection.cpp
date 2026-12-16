@@ -3,291 +3,375 @@
 #include <algorithm>
 #include <cassert>
 #include <cmath>
-#include <limits>
+#include <numeric>
 #include <stdexcept>
 
-#include "../free_surface_projection.hpp"
-#include "halo.hpp"
+#include "../deposited_mass_projection.hpp"
 
 namespace flip::split_detail {
 
 using sim::sync::Stage;
 using sim::sync::StepExchange;
 
-static_assert(pressure_batch > 0 &&
-              free_surface::residual_interval % pressure_batch == 0);
-static_assert(free_surface::max_sweeps % free_surface::residual_interval == 0);
-static_assert(color_steps <= half);
+namespace {
 
-LocalProjection::LocalProjection(MacGrid &grid, bool left,
-                                 std::vector<float> &scaled_pressure_scratch)
+double cell_divergence(const sim::StaggeredFaces &velocity, int i, int j,
+                       int k) {
+  return ((double(velocity.u(i + 1, j, k)) - velocity.u(i, j, k)) +
+          (double(velocity.v(i, j + 1, k)) - velocity.v(i, j, k)) +
+          (double(velocity.w(i, j, k + 1)) - velocity.w(i, j, k))) /
+         double(h);
+}
+
+void require_finite(double value, const char *message) {
+  if (!std::isfinite(value)) throw std::runtime_error(message);
+}
+
+}  // namespace
+
+LocalProjection::LocalProjection(MacGrid &grid, bool left)
     : grid(grid),
       left_side(left),
-      begin(left ? 0 : color_steps),
+      begin(left ? 0 : halo),
       end(begin + half),
       seam_cell(left ? end - 1 : begin),
       ghost_cell(left ? end : begin - 1),
-      grid_offset(left ? 0 : color_steps - halo),
-      scaled_pressure(scaled_pressure_scratch),
-      source(pressure_batch == 1 ? grid.divergence.values : wide_source),
-      masks(pressure_batch == 1 ? grid.cell_types : wide_masks) {
-  const int size = pressure_width * n * n;
-  scaled_pressure.assign(size, 0.0f);
-  if constexpr (pressure_batch > 1) {
-    source.resize(size);
-    masks.resize(size, CellType::air);
-    // Seam diagnostics also use the mask when projection is skipped.
-    visit_columns(ghost_cell, 1, grid.cells, [&](int i, int j, int k) {
-      masks[index(i, j, k)] =
-          grid.cell_types[grid.pressure.index(i - grid_offset, j, k)];
-    });
-  }
-  for (int k = 0; k < n; ++k)
-    for (int j = 0; j < n; ++j)
+      seam_face(left ? end : begin),
+      seam_local_index(n * n, -1),
+      seam_ghost_index(n * n, -1) {
+  const auto &cells = grid.cells;
+  const auto &weight = grid.weight;
+  const auto &cell_types = grid.cell_types;
+  const int nx = cells.nx, ny = cells.ny, nz = cells.nz, plane = nx * ny;
+  const auto inverse_mass = [](float deposited) {
+    return 1.0 / projection_face_mass(deposited);
+  };
+
+  std::vector<int> index(cells.size(), -1);
+  wet.reserve(std::size_t(half) * ny * nz);
+  for (int k = 0; k < nz; ++k)
+    for (int j = 0; j < ny; ++j)
       for (int i = begin; i < end; ++i) {
-        const int cell = index(i, j, k);
-        const int grid_i = i - grid_offset;
-        if constexpr (pressure_batch > 1)
-          masks[cell] = grid.cell_types[grid.pressure.index(grid_i, j, k)];
-        if (!wet(cell)) continue;
-        active[color(i, j, k)].push_back(make_stencil(i, j, k, cell));
-        const float div = free_surface::divergence(grid.velocity, grid_i, j, k);
-        source[cell] = div;
-        initial_residual = residual_max(initial_residual, div);
+        const auto cell = (k * ny + j) * nx + i;
+        if (cell_types[cell] == CellType::fluid) {
+          index[cell] = static_cast<int>(wet.size());
+          wet.push_back({i, j, k});
+        }
       }
+
+  for (int k = 0; k < nz; ++k)
+    for (int j = 0; j < ny; ++j) {
+      const int flat = k * ny + j;
+      const int local = index[(k * ny + j) * nx + seam_cell];
+      if (local >= 0) {
+        seam_local_index[flat] = local;
+        owned_seam.push_back(local);
+      }
+      const int ghost_cell_idx = (k * ny + j) * nx + ghost_cell;
+      if (cell_types[ghost_cell_idx] == CellType::fluid) {
+        const int ghost_slot = static_cast<int>(wet.size() + ghost_seam.size());
+        index[ghost_cell_idx] = ghost_slot;
+        seam_ghost_index[flat] = ghost_slot;
+        ghost_seam.push_back(ghost_slot);
+      }
+    }
+
+  sentinel = static_cast<int>(wet.size() + ghost_seam.size());
+  equations.reserve(wet.size());
+  rhs.reserve(wet.size());
+  for (const auto [i, j, k] : wet) {
+    const auto cell = (k * ny + j) * nx + i;
+    const int global_i = left_side ? i : i - halo + half;
+    const std::array offsets{-1, 1, -nx, nx, -plane, plane};
+    const std::array coefficients{
+        global_i > 0 ? inverse_mass(weight.u(i, j, k)) : 0.,
+        global_i + 1 < n ? inverse_mass(weight.u(i + 1, j, k)) : 0.,
+        j > 0 ? inverse_mass(weight.v(i, j, k)) : 0.,
+        j + 1 < ny ? inverse_mass(weight.v(i, j + 1, k)) : 0.,
+        k > 0 ? inverse_mass(weight.w(i, j, k)) : 0.,
+        k + 1 < nz ? inverse_mass(weight.w(i, j, k + 1)) : 0.,
+    };
+    CellEquation equation;
+    for (int face = 0; face < 6; ++face) {
+      const int neighbor =
+          coefficients[face] ? index[cell + offsets[face]] : -1;
+      equation.neighbor[face] = neighbor < 0 ? sentinel : neighbor;
+    }
+    equation.inverse_mass = coefficients;
+    equation.diagonal =
+        std::accumulate(coefficients.begin(), coefficients.end(), 0.);
+    equation.inverse_diagonal = 1.0 / equation.diagonal;
+    equations.push_back(equation);
+    rhs.push_back(-cell_divergence(grid.velocity, i, j, k));
+  }
+}
+
+double LocalProjection::combine(double local, double peer) const {
+  return left_side ? local + peer : peer + local;
+}
+
+void LocalProjection::exchange_seam(std::vector<double> &values,
+                                    StepExchange &exchange) {
+  outgoing.resize(owned_seam.size());
+  for (std::size_t i = 0; i < owned_seam.size(); ++i)
+    outgoing[i] = values[owned_seam[i]];
+  exchange.swap(Stage::pressure, std::span<const double>{outgoing}, incoming,
+                ghost_seam.size());
+  for (std::size_t i = 0; i < ghost_seam.size(); ++i) {
+    require_finite(incoming[i], "Nonfinite split pressure halo value");
+    values[ghost_seam[i]] = incoming[i];
+  }
 }
 
 ProjectionResult LocalProjection::solve(float dt, StepExchange &exchange) {
-  using namespace free_surface;
-  const int local_count = static_cast<int>(active[0].size() + active[1].size());
-  const auto [peer_count, peer_residual] = exchange.swap(
-      Stage::convergence, std::array{float(local_count), initial_residual});
-  const float initial = std::max(initial_residual, peer_residual);
-  if (!std::isfinite(initial))
-    throw std::runtime_error("Nonfinite split pressure source");
-  const float tolerance =
-      std::max(absolute_tolerance, relative_tolerance * initial);
-  const auto correction =
-      correction_factors(local_count + static_cast<int>(peer_count));
-  ProjectionResult result;
-  if (initial > tolerance) {
-    // As in the unsplit projection, use the last iterate at the
-    // sweep cap. Both domains use the same global stopping decision.
-    result.exchanges += prepare_pressure_halo(exchange);
-    // Both colors start at zero on both peers for the first batch.
+  const std::size_t count = wet.size();
+  double local_rhs_sum = 0, local_rhs_abs = 0, local_max_residual = 0;
+  for (double value : rhs) {
+    require_finite(value, "Nonfinite split pressure source");
+    local_rhs_sum += value;
+    local_rhs_abs += std::abs(value);
+    local_max_residual = std::max(local_max_residual, std::abs(value));
+  }
+  const auto [peer_count_d, peer_rhs_sum, peer_rhs_abs, peer_max_residual] =
+      exchange.swap(Stage::convergence,
+                    std::array{double(count), local_rhs_sum, local_rhs_abs,
+                               local_max_residual});
+  require_finite(peer_count_d, "Nonfinite split pressure source");
+  require_finite(peer_rhs_sum, "Nonfinite split pressure source");
+  require_finite(peer_rhs_abs, "Nonfinite split pressure source");
+  require_finite(peer_max_residual, "Nonfinite split pressure source");
 
-    const auto relax = [&](const std::vector<Stencil> &cells) {
-      for (const auto &stencil : cells)
-        scaled_pressure[stencil.cell] +=
-            correction[stencil.diagonal] * error(stencil);
-    };
-    for (int sweep = pressure_batch; sweep <= max_sweeps;
-         sweep += pressure_batch) {
-      for (int step = 0; step < color_steps; ++step) {
-        const int parity = step % 2;
-        relax(active[parity]);
-        // Each color step consumes one column of valid old values.
-        // Same-color cells are independent across the seam.
-        for (int depth = 0; depth < color_steps - step - 1; ++depth)
-          relax(ghost_active[depth][parity]);
+  const std::size_t total_wet = count + static_cast<std::size_t>(peer_count_d);
+  const bool sealed = total_wet == std::size_t(n) * n * n;
+
+  std::vector<double> q(sentinel + 1, 0.0);
+  ProjectionResult result;
+
+  if (sealed) {
+    const double sum = combine(local_rhs_sum, peer_rhs_sum);
+    const double scale = combine(local_rhs_abs, peer_rhs_abs);
+    const double flux_tolerance = std::max(1e-7, 1e-7 * scale);
+    if (std::abs(sum) > flux_tolerance)
+      throw std::runtime_error(
+          "Deposited-mass pressure projection did not converge");
+    const double mean = sum / double(total_wet);
+    for (double &value : rhs) value -= mean;
+  }
+
+  auto residual = std::move(rhs);
+  std::vector<double> direction(sentinel + 1, 0.0);
+  std::vector<double> product(count, 0.0);
+  std::vector<double> preconditioned(count, 0.0);
+
+  double residual_dot = 0;
+  bool converged = false;
+  if (!sealed) {
+    if (std::max(local_max_residual, peer_max_residual) <= projection_tolerance)
+      converged = true;
+    else {
+      double local_dot = 0;
+      for (std::size_t c = 0; c < count; ++c) {
+        const double z = residual[c] * equations[c].inverse_diagonal;
+        direction[c] = z;
+        local_dot += residual[c] * z;
       }
-      // Refresh the seam for residuals and velocity correction, and
-      // supply the old centers and neighbors for the next batch.
-      exchange_samples(scaled_pressure, owned_pressure, ghost_pressure,
-                       exchange);
-      ++result.exchanges;
-      if (sweep % residual_interval == 0) {
-        float residual = 0;
-        for (const auto &color : active)
-          for (const auto &stencil : color)
-            residual = residual_max(residual, error(stencil));
-        const float peer =
-            exchange.swap(Stage::convergence, std::array{residual})[0];
-        const float maximum = std::max(residual, peer);
-        if (!std::isfinite(maximum))
-          throw std::runtime_error("Nonfinite split pressure residual");
-        if (maximum <= tolerance) break;
-      }
+      const double peer_dot =
+          exchange.swap(Stage::convergence, std::array{local_dot})[0];
+      require_finite(peer_dot, "Nonfinite split pressure residual");
+      residual_dot = combine(local_dot, peer_dot);
     }
-    apply_velocity_correction();
+  } else {
+    local_max_residual = 0;
+    double local_dir_sum = 0;
+    for (std::size_t c = 0; c < count; ++c) {
+      local_max_residual = std::max(local_max_residual, std::abs(residual[c]));
+      const double z = residual[c] * equations[c].inverse_diagonal;
+      direction[c] = z;
+      local_dir_sum += z;
+    }
+    const auto [peer_max, peer_dir_sum] = exchange.swap(
+        Stage::convergence, std::array{local_max_residual, local_dir_sum});
+    require_finite(peer_max, "Nonfinite split pressure residual");
+    require_finite(peer_dir_sum, "Nonfinite split pressure residual");
+    if (std::max(local_max_residual, peer_max) <= projection_tolerance) {
+      converged = true;
+    } else {
+      const double dir_mean =
+          combine(local_dir_sum, peer_dir_sum) / double(total_wet);
+      double local_dot = 0;
+      for (std::size_t c = 0; c < count; ++c) {
+        direction[c] -= dir_mean;
+        local_dot += residual[c] * direction[c];
+      }
+      const double peer_dot =
+          exchange.swap(Stage::convergence, std::array{local_dot})[0];
+      require_finite(peer_dot, "Nonfinite split pressure residual");
+      residual_dot = combine(local_dot, peer_dot);
+    }
+  }
+
+  for (int iteration = 0; !converged && iteration < projection_max_iterations;
+       ++iteration) {
+    exchange_seam(direction, exchange);
+    ++result.exchanges;
+
+    double local_denom = 0;
+    for (std::size_t c = 0; c < count; ++c) {
+      const auto &row = equations[c];
+      const double value = row.diagonal * direction[c] -
+                           row.inverse_mass[0] * direction[row.neighbor[0]] -
+                           row.inverse_mass[1] * direction[row.neighbor[1]] -
+                           row.inverse_mass[2] * direction[row.neighbor[2]] -
+                           row.inverse_mass[3] * direction[row.neighbor[3]] -
+                           row.inverse_mass[4] * direction[row.neighbor[4]] -
+                           row.inverse_mass[5] * direction[row.neighbor[5]];
+      product[c] = value;
+      local_denom += direction[c] * value;
+    }
+    const double peer_denom =
+        exchange.swap(Stage::convergence, std::array{local_denom})[0];
+    require_finite(peer_denom, "Nonfinite split pressure residual");
+    const double denominator = combine(local_denom, peer_denom);
+    if (!(denominator > 0) || !std::isfinite(denominator))
+      throw std::runtime_error(
+          "Deposited-mass pressure projection did not converge");
+
+    const double alpha = residual_dot / denominator;
+    double local_max = 0, local_next = 0, local_z_sum = 0;
+    for (std::size_t c = 0; c < count; ++c) {
+      q[c] += alpha * direction[c];
+      const double r = residual[c] - alpha * product[c];
+      residual[c] = r;
+      local_max = std::max(local_max, std::abs(r));
+      const double z = r * equations[c].inverse_diagonal;
+      preconditioned[c] = z;
+      local_next += r * z;
+      local_z_sum += z;
+    }
+
+    double next_dot = 0;
+    if (!sealed) {
+      const auto [peer_max, peer_next] =
+          exchange.swap(Stage::convergence, std::array{local_max, local_next});
+      require_finite(peer_max, "Nonfinite split pressure residual");
+      require_finite(peer_next, "Nonfinite split pressure residual");
+      if (std::max(local_max, peer_max) <= projection_tolerance) {
+        converged = true;
+        break;
+      }
+      next_dot = combine(local_next, peer_next);
+    } else {
+      const auto [peer_max, peer_z_sum] =
+          exchange.swap(Stage::convergence, std::array{local_max, local_z_sum});
+      require_finite(peer_max, "Nonfinite split pressure residual");
+      require_finite(peer_z_sum, "Nonfinite split pressure residual");
+      if (std::max(local_max, peer_max) <= projection_tolerance) {
+        const double local_q_sum =
+            std::accumulate(q.begin(), q.begin() + count, 0.);
+        const double peer_q_sum =
+            exchange.swap(Stage::convergence, std::array{local_q_sum})[0];
+        require_finite(peer_q_sum, "Nonfinite split pressure residual");
+        const double q_mean =
+            combine(local_q_sum, peer_q_sum) / double(total_wet);
+        for (std::size_t c = 0; c < count; ++c) q[c] -= q_mean;
+        converged = true;
+        break;
+      }
+      const double z_mean =
+          combine(local_z_sum, peer_z_sum) / double(total_wet);
+      double local_dot = 0;
+      for (std::size_t c = 0; c < count; ++c) {
+        preconditioned[c] -= z_mean;
+        local_dot += residual[c] * preconditioned[c];
+      }
+      const double peer_dot =
+          exchange.swap(Stage::convergence, std::array{local_dot})[0];
+      require_finite(peer_dot, "Nonfinite split pressure residual");
+      next_dot = combine(local_dot, peer_dot);
+    }
+
+    const double beta = next_dot / residual_dot;
+    for (std::size_t c = 0; c < count; ++c)
+      direction[c] = preconditioned[c] + beta * direction[c];
+    residual_dot = next_dot;
+  }
+
+  if (!converged)
+    throw std::runtime_error(
+        "Deposited-mass pressure projection did not converge");
+
+  if (result.exchanges > 0) {
+    exchange_seam(q, exchange);
+    ++result.exchanges;
+    apply_velocity_correction(q);
   }
 
   if (left_side) {
     for (int k = 0; k < n; ++k)
       for (int j = 0; j < n; ++j) {
-        const int local = index(seam_cell, j, k);
-        const int remote = index(ghost_cell, j, k);
-        if (wet(local) || wet(remote))
+        const int flat = k * n + j;
+        const int local = seam_local_index[flat];
+        const int remote = seam_ghost_index[flat];
+        if (local >= 0 || remote >= 0)
           result.volume +=
-              grid.velocity.u(end - grid_offset, j, k) * double(dt) * h * h;
-        // Average center pressures on wet/wet faces. The right
-        // domain receives the positive x impulse at unit density.
-        if (wet(local) && wet(remote))
-          result.impulse +=
-              0.5 * (double(scaled_pressure[local]) + scaled_pressure[remote]) *
-              h * h * h * h;
+              grid.velocity.u(seam_face, j, k) * double(dt) * h * h;
+        if (local >= 0 && remote >= 0)
+          result.impulse += 0.5 * (q[local] + q[remote]) * h * h * h * h;
       }
   }
   return result;
 }
 
-double LocalProjection::max_divergence() const {
-  float maximum = 0;
-  for (const auto &color : active)
-    for (const auto &stencil : color) {
-      const int cell = stencil.cell;
-      const int i = cell % pressure_width - grid_offset;
-      const int j = cell / pressure_width % n, k = cell / (pressure_width * n);
-      const float div = free_surface::divergence(grid.velocity, i, j, k);
-      maximum = residual_max(maximum, div);
-    }
-  return maximum;
-}
-
-float LocalProjection::residual_max(float maximum, float value) {
-  return std::isfinite(value) ? std::max(maximum, std::abs(value))
-                              : std::numeric_limits<float>::infinity();
-}
-
-int LocalProjection::index(int i, int j, int k) {
-  return (k * n + j) * pressure_width + i;
-}
-
-bool LocalProjection::wet(int cell) const {
-  return masks[cell] == CellType::fluid;
-}
-
-float LocalProjection::error(const Stencil &stencil) const {
-  return free_surface::pressure_error(scaled_pressure, stencil.cell,
-                                      stencil.neighbors, source[stencil.cell]);
-}
-
-int LocalProjection::color(int i, int j, int k) const {
-  const int global_i = i + (left_side ? 0 : half - color_steps);
-  return (global_i + j + k) % 2;
-}
-
-LocalProjection::Stencil LocalProjection::make_stencil(int i, int j, int k,
-                                                       int cell) const {
-  // The outermost ghost column supplies values but is never relaxed.
-  // With a full half-tank halo it lies at the opposite physical wall.
-  const int global_i = i + (left_side ? 0 : half - color_steps);
-  const bool has_left = global_i > 0;
-  const bool has_right = global_i < n - 1;
-  assert(!has_left || i > 0);
-  assert(!has_right || i < pressure_width - 1);
-  return {
-      cell,
-      has_left + has_right + (j > 0) + (j < n - 1) + (k > 0) + (k < n - 1),
-      {has_left ? cell - 1 : cell, has_right ? cell + 1 : cell,
-       j > 0 ? cell - pressure_width : cell,
-       j < n - 1 ? cell + pressure_width : cell,
-       k > 0 ? cell - pressure_width * n : cell,
-       k < n - 1 ? cell + pressure_width * n : cell},
-  };
-}
-
-int LocalProjection::prepare_pressure_halo(StepExchange &exchange) {
-  const int outward = ghost_cell - seam_cell;
-  // Both peers enumerate matching columns from the seam outward.
-  if constexpr (pressure_batch > 1) {
-    std::vector<std::uint8_t> local, peer;
-    local.reserve(color_steps * n * n);
-    for (int depth = 0; depth < color_steps; ++depth)
-      visit_columns(
-          seam_cell - outward * depth, 1, grid.cells,
-          [&](int i, int j, int k) { local.push_back(wet(index(i, j, k))); });
-    exchange.swap(Stage::pressure, std::span<const std::uint8_t>{local}, peer,
-                  local.size());
-    std::size_t sample = 0;
-    for (int depth = 0; depth < color_steps; ++depth)
-      visit_columns(ghost_cell + outward * depth, 1, grid.cells,
-                    [&](int i, int j, int k) {
-                      masks[index(i, j, k)] =
-                          peer[sample++] ? CellType::fluid : CellType::air;
-                    });
-  }
-
-  std::vector<int> owned_source, ghost_source;
-  for (int depth = 0; depth < color_steps; ++depth) {
-    // The seam's last red update is already exact locally. The
-    // outermost column supplies only black neighbours for step 0.
-    const auto needs_pressure = [depth](int parity) {
-      return parity == 1 || (depth > 0 && depth < color_steps - 1);
-    };
-    // A source is needed only if this cell is relaxed at least once.
-    const auto needs_source = [depth](int parity) {
-      return depth + parity < color_steps - 1;
-    };
-    visit_columns(seam_cell - outward * depth, 1, grid.cells,
-                  [&](int i, int j, int k) {
-                    const int cell = index(i, j, k);
-                    if (!wet(cell)) return;
-                    const int parity = color(i, j, k);
-                    if (needs_pressure(parity)) owned_pressure.push_back(cell);
-                    if (needs_source(parity)) owned_source.push_back(cell);
-                  });
-    visit_columns(
-        ghost_cell + outward * depth, 1, grid.cells, [&](int i, int j, int k) {
-          const int cell = index(i, j, k);
-          if (!wet(cell)) return;
-          const int parity = color(i, j, k);
-          if (needs_pressure(parity)) ghost_pressure.push_back(cell);
-          if (needs_source(parity)) {
-            ghost_source.push_back(cell);
-            ghost_active[depth][parity].push_back(make_stencil(i, j, k, cell));
-          }
-        });
-  }
-  exchange_samples(source, owned_source, ghost_source, exchange);
-  return pressure_batch == 1 ? 1 : 2;
-}
-
-void LocalProjection::exchange_samples(std::vector<float> &field,
-                                       const std::vector<int> &owned,
-                                       const std::vector<int> &ghost,
-                                       StepExchange &exchange) {
-  outgoing.resize(owned.size());
-  for (std::size_t i = 0; i < owned.size(); ++i) outgoing[i] = field[owned[i]];
-  exchange.swap(Stage::pressure, std::span<const float>{outgoing}, incoming,
-                ghost.size());
-  for (std::size_t i = 0; i < ghost.size(); ++i) field[ghost[i]] = incoming[i];
-}
-
-void LocalProjection::apply_velocity_correction() {
+void LocalProjection::apply_velocity_correction(const std::vector<double> &q) {
   auto &[u, v, w] = grid.velocity;
-  for (const auto &color : active)
-    for (const auto &stencil : color) {
-      const int cell = stencil.cell;
-      const int i = cell % pressure_width - grid_offset;
-      const int j = cell / pressure_width % n, k = cell / (pressure_width * n);
-      const auto &[left, right, bottom, top, back, front] = stencil.neighbors;
-      // The right domain independently predicts the seam velocity
-      // for comparison before the left owner's value replaces it.
-      if (left != cell)
-        u(i, j, k) -= h * (scaled_pressure[cell] - scaled_pressure[left]);
-      if (bottom != cell)
-        v(i, j, k) -= h * (scaled_pressure[cell] - scaled_pressure[bottom]);
-      if (back != cell)
-        w(i, j, k) -= h * (scaled_pressure[cell] - scaled_pressure[back]);
-      if (right != cell && !wet(right))
-        u(i + 1, j, k) -= h * (scaled_pressure[right] - scaled_pressure[cell]);
-      if (top != cell && !wet(top))
-        v(i, j + 1, k) -= h * (scaled_pressure[top] - scaled_pressure[cell]);
-      if (front != cell && !wet(front))
-        w(i, j, k + 1) -= h * (scaled_pressure[front] - scaled_pressure[cell]);
-    }
+  const auto &weight = grid.weight;
+  const auto inverse_mass = [](float deposited) {
+    return 1.0 / projection_face_mass(deposited);
+  };
+  for (std::size_t c = 0; c < wet.size(); ++c) {
+    const auto [i, j, k] = wet[c];
+    const auto &row = equations[c];
+    const auto correction = [&](int face) {
+      return static_cast<float>(h * row.inverse_mass[face] *
+                                (q[c] - q[row.neighbor[face]]));
+    };
+    const int global_i = left_side ? i : i - halo + half;
+    if (global_i > 0) u(i, j, k) -= correction(0);
+    if (j > 0) v(i, j, k) -= correction(2);
+    if (k > 0) w(i, j, k) -= correction(4);
+    if (global_i + 1 < n && row.neighbor[1] == sentinel)
+      u(i + 1, j, k) += correction(1);
+    if (j + 1 < n && row.neighbor[3] == sentinel)
+      v(i, j + 1, k) += correction(3);
+    if (k + 1 < n && row.neighbor[5] == sentinel)
+      w(i, j, k + 1) += correction(5);
+  }
 
-  // At a wet right seam cell, its negative face belongs to the left
-  // rank. Use exactly the correction that cell would apply in the tank.
-  if (left_side)
+  // At a wet right seam cell, its negative face belongs to the left rank.
+  // Use the exact same correction that cell applies in the unsplit tank.
+  if (left_side) {
     for (int k = 0; k < n; ++k)
       for (int j = 0; j < n; ++j) {
-        const int remote = index(ghost_cell, j, k);
-        if (wet(remote))
-          u(end - grid_offset, j, k) -=
-              h * (scaled_pressure[remote] - scaled_pressure[remote - 1]);
+        const int flat = k * n + j;
+        const int remote = seam_ghost_index[flat];
+        if (remote < 0) continue;
+        const int local = seam_local_index[flat];
+        const double q_left = local >= 0 ? q[local] : 0.0;
+        const double inv_m = inverse_mass(weight.u(seam_face, j, k));
+        u(seam_face, j, k) -=
+            static_cast<float>(h * inv_m * (q[remote] - q_left));
       }
+  }
+}
+
+double LocalProjection::max_divergence() const {
+  double maximum = 0;
+  for (const auto [i, j, k] : wet) {
+    const double div = cell_divergence(grid.velocity, i, j, k);
+    maximum = std::isfinite(div) ? std::max(maximum, std::abs(div))
+                                 : std::numeric_limits<double>::infinity();
+  }
+  return maximum;
 }
 
 }  // namespace flip::split_detail
