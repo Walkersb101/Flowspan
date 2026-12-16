@@ -5,6 +5,7 @@
 #include <limits>
 #include <stdexcept>
 
+#include "flip/parallel.hpp"
 #include "flip/simulation.hpp"
 #include "sim/sampling.hpp"
 
@@ -79,7 +80,8 @@ void gather(const Particles &particles, std::vector<float> &velocity,
   const int row = current.lattice.nx, plane = row * current.lattice.ny;
   const float h = current.lattice.spacing;
   const float origin_x = current.lattice.origin[0] / h;
-#pragma omp parallel for simd if (particles.size() >= 16384)
+#pragma omp parallel for simd if (particles.size() >= \
+                                      parallel_particle_threshold)
   for (std::size_t index = 0; index < particles.size(); ++index) {
     const auto [i, x] = sim::clamped_axis(
         particles.x[index] / h - offsets[0] - origin_x, current.lattice.nx);
@@ -136,7 +138,8 @@ void Simulation::scatter_particles(const Particles &samples) {
   // Each section owns its writes and visits particles in the same order at
   // every thread count.
 #pragma omp parallel sections num_threads( \
-        workers) if (workers > 1 && samples.size() >= 8192)
+        workers) if (workers > 1 &&        \
+                         samples.size() >= parallel_scatter_threshold)
   {
 #pragma omp section
     transfer_component(grid.velocity.u, grid.weight.u, samples, samples.vx,

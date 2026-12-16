@@ -9,6 +9,7 @@
 #include <stdexcept>
 #include <utility>
 
+#include "flip/parallel.hpp"
 #include "sim/sampling.hpp"
 
 namespace flip {
@@ -166,7 +167,7 @@ void Simulation::apply_gravity(float dt) {
   // Update each interior vertical face once, even when both cells contain
   // fluid.
   const auto &cells = grid.cells;
-#pragma omp parallel for if (particles.size() >= 16384)
+#pragma omp parallel for if (particles.size() >= parallel_particle_threshold)
   for (int k = 0; k < cells.nz; ++k)
     for (int j = 1; j < cells.ny; ++j)
       for (int i = 0; i < cells.nx; ++i) {
@@ -180,7 +181,7 @@ void Simulation::apply_gravity(float dt) {
 void Simulation::advect_particles(float dt) {
   const auto count = particles.size();
   const auto &velocity = grid.velocity;
-#pragma omp parallel for if (count >= 16384)
+#pragma omp parallel for if (count >= parallel_particle_threshold)
   for (std::size_t i = 0; i < count; ++i) {
     const float x = particles.x[i];
     const float y = particles.y[i];
@@ -213,7 +214,7 @@ void Simulation::collide_with_box() {
     }
   };
   const auto count = particles.size();
-#pragma omp parallel for simd if (count >= 16384)
+#pragma omp parallel for simd if (count >= parallel_particle_threshold)
   for (std::size_t i = 0; i < count; ++i) {
     collide(particles.x[i], particles.vx[i]);
     collide(particles.y[i], particles.vy[i]);
