@@ -45,12 +45,14 @@ sim::Lattice3D unit_cube_lattice(int resolution) {
 }  // namespace
 
 MacGrid::MacGrid(int resolution) : MacGrid(unit_cube_lattice(resolution)) {}
+
 void MacGrid::clear() {
   for (auto *faces : {&velocity, &previous, &weight})
     for (auto *field : {&faces->u, &faces->v, &faces->w})
       std::ranges::fill(field->values, 0.0f);
   std::ranges::fill(pressure.values, 0.0f);
   std::ranges::fill(divergence.values, 0.0f);
+  std::ranges::fill(phi.values, 3.0f * cells.spacing);
   std::ranges::fill(cell_types, CellType::air);
 }
 

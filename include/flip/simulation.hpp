@@ -28,6 +28,9 @@ struct MacGrid {
   // deposited mass as the density scale.
   Field3D pressure{cells};
   Field3D divergence{cells};
+  // Cell-centered signed distance field (negative in fluid, positive in air)
+  // reconstructed from particle positions for Ghost-Fluid free-surface BCs.
+  Field3D phi{cells};
   // Cell markers use the same x-fastest indexing as pressure.
   std::vector<CellType> cell_types =
       std::vector<CellType>(pressure.values.size(), CellType::air);

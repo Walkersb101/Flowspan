@@ -143,11 +143,41 @@ void Simulation::scatter_particles(const Particles &samples) {
 #pragma omp section
     {
       std::ranges::fill(grid.cell_types, CellType::air);
+      const float h = cells.spacing;
+      const float radius = h;
+      std::ranges::fill(grid.phi.values, 3.0f * h);
+      const int origin_cells_x =
+          static_cast<int>(std::lround(cells.origin[0] / h));
+      const int origin_cells_y =
+          static_cast<int>(std::lround(cells.origin[1] / h));
+      const int origin_cells_z =
+          static_cast<int>(std::lround(cells.origin[2] / h));
       for (auto [x, y, z] : samples.positions()) {
-        const auto cell = grid.pressure.index(cell_index(x, 0, cells.nx),
-                                              cell_index(y, 1, cells.ny),
-                                              cell_index(z, 2, cells.nz));
+        const int ic = cell_index(x, 0, cells.nx);
+        const int jc = cell_index(y, 1, cells.ny);
+        const int kc = cell_index(z, 2, cells.nz);
+        const auto cell = grid.pressure.index(ic, jc, kc);
         grid.cell_types[cell] = CellType::fluid;
+        const int i_lo = std::max(0, ic - 1);
+        const int i_hi = std::min(cells.nx - 1, ic + 1);
+        const int j_lo = std::max(0, jc - 1);
+        const int j_hi = std::min(cells.ny - 1, jc + 1);
+        const int k_lo = std::max(0, kc - 1);
+        const int k_hi = std::min(cells.nz - 1, kc + 1);
+        for (int k = k_lo; k <= k_hi; ++k) {
+          const float dz = z - (origin_cells_z + k + 0.5f) * h;
+          const float dz2 = dz * dz;
+          for (int j = j_lo; j <= j_hi; ++j) {
+            const float dy = y - (origin_cells_y + j + 0.5f) * h;
+            const float dyz2 = dy * dy + dz2;
+            for (int i = i_lo; i <= i_hi; ++i) {
+              const float dx = x - (origin_cells_x + i + 0.5f) * h;
+              const float dist = std::sqrt(dx * dx + dyz2) - radius;
+              float &entry = grid.phi(i, j, k);
+              if (dist < entry) entry = dist;
+            }
+          }
+        }
       }
     }
   }
