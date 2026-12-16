@@ -166,7 +166,7 @@ void Simulation::apply_gravity(float dt) {
   // Update each interior vertical face once, even when both cells contain
   // fluid.
   const auto &cells = grid.cells;
-#pragma omp parallel for
+#pragma omp parallel for if (particles.size() >= 16384)
   for (int k = 0; k < cells.nz; ++k)
     for (int j = 1; j < cells.ny; ++j)
       for (int i = 0; i < cells.nx; ++i) {
