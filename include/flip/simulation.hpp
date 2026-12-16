@@ -19,7 +19,8 @@ struct MacGrid {
   static constexpr int resolution = 32;
   static constexpr float spacing = 1.0f / resolution;
   const sim::Lattice3D cells;
-  MacGrid() : MacGrid({resolution, resolution, resolution, spacing}) {}
+  explicit MacGrid(int resolution = MacGrid::resolution);
+  explicit MacGrid(sim::Lattice3D geometry) : cells(geometry) {}
   sim::StaggeredFaces velocity{cells};
   sim::StaggeredFaces previous{cells};
   sim::StaggeredFaces weight{cells};
@@ -42,10 +43,6 @@ struct MacGrid {
     return project_piston_chamber(dt, boundary, velocity, pressure_pa,
                                   divergence);
   }
-
- private:
-  friend class Simulation;
-  explicit MacGrid(sim::Lattice3D geometry) : cells(geometry) {}
 };
 
 struct Diagnostics {
@@ -77,7 +74,7 @@ class Simulation {
   MacGrid grid;
   StepTimings timings;
   float flip_ratio = 0.95f;
-  Simulation();
+  explicit Simulation(int resolution = MacGrid::resolution);
   void reset();
   void reset(const Scenario &scenario);
   const Scenario &scenario() const { return initial; }

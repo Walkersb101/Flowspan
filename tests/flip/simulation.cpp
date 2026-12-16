@@ -203,3 +203,40 @@ TEST_CASE("Custom blocks retain their starting conditions across resets",
   REQUIRE_THROWS_AS(simulation.reset(block), std::invalid_argument);
   REQUIRE(simulation.scenario().count() == 8);
 }
+
+TEST_CASE("Simulation supports runtime-configurable grid resolutions",
+          "[simulation]") {
+  REQUIRE_THROWS_AS(flip::MacGrid(6), std::invalid_argument);
+  REQUIRE_THROWS_AS(flip::MacGrid(9), std::invalid_argument);
+  REQUIRE_THROWS_AS(flip::Simulation(6), std::invalid_argument);
+  REQUIRE_THROWS_AS(flip::Simulation(15), std::invalid_argument);
+
+  for (int resolution : {16, 24}) {
+    CAPTURE(resolution);
+    flip::Simulation simulation(resolution);
+    const float h = 1.0f / resolution;
+    REQUIRE(simulation.grid.cells.nx == resolution);
+    REQUIRE(simulation.grid.cells.ny == resolution);
+    REQUIRE(simulation.grid.cells.nz == resolution);
+    REQUIRE(simulation.grid.cells.spacing == h);
+    REQUIRE(simulation.grid.velocity.u.lattice.nx == resolution + 1);
+    REQUIRE(simulation.grid.velocity.v.lattice.ny == resolution + 1);
+    REQUIRE(simulation.grid.velocity.w.lattice.nz == resolution + 1);
+
+    auto &particles = simulation.particles;
+    particles.resize(2);
+    particles.x = {4.5f * h, 5.5f * h};
+    particles.y = {4.5f * h, 4.5f * h};
+    particles.z = {4.5f * h, 4.5f * h};
+    particles.vx = {1, -1};
+    particles.vy = {0, 0};
+    particles.vz = {0, 0};
+    simulation.transfer_particles_to_grid();
+    REQUIRE_THAT(simulation.diagnostics().max_abs_divergence,
+                 Catch::Matchers::WithinAbs(1.0f / h, 1e-5));
+
+    simulation.step(1.0f / 120);
+    REQUIRE_THAT(simulation.diagnostics().max_abs_divergence,
+                 Catch::Matchers::WithinAbs(0, 1e-3));
+  }
+}

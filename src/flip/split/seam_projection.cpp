@@ -11,7 +11,11 @@ namespace flip::split_detail {
 SeamProjectionResult project_with_seam_velocity(
     MacGrid &grid, bool left, float dt, std::span<const float> seam_velocity,
     double reference_mass, bool warm_start) {
-  if (!(dt > 0 && std::isfinite(dt)) || seam_velocity.size() != n * n ||
+  const int n = grid.cells.ny;
+  const int half = n / 2;
+  const float h = grid.cells.spacing;
+  const std::size_t seam_size = std::size_t(n) * n;
+  if (!(dt > 0 && std::isfinite(dt)) || seam_velocity.size() != seam_size ||
       !std::ranges::all_of(seam_velocity,
                            [](float u) { return std::isfinite(u); }) ||
       !(reference_mass > 0 && std::isfinite(reference_mass)))
@@ -20,12 +24,12 @@ SeamProjectionResult project_with_seam_velocity(
   const int seam = left || grid.cells.nx == n ? half : halo;
   const int begin = left ? 0 : seam;
   const int end = begin + half;
-  if (grid.cells.nx < end || grid.cells.ny != n || grid.cells.nz != n ||
-      grid.cells.spacing != h)
+  if (n < 8 || n % 2 != 0 || grid.cells.nx < end || grid.cells.nz != n ||
+      grid.cells.spacing != 1.0f / n)
     throw std::invalid_argument("Invalid seam projection grid");
 
   auto &u = grid.velocity.u;
-  std::array<float, n * n> tentative_seam;
+  std::vector<float> tentative_seam(seam_size);
   for (int k = 0; k < n; ++k)
     for (int j = 0; j < n; ++j) {
       const int face = k * n + j;
@@ -34,6 +38,8 @@ SeamProjectionResult project_with_seam_velocity(
     }
 
   SeamProjectionResult result;
+  result.specific_pressure.assign(seam_size, 0.0f);
+  result.wet.assign(seam_size, false);
   result.sealed = true;
   for (int k = 0; k < n && result.sealed; ++k)
     for (int j = 0; j < n && result.sealed; ++j)

@@ -198,6 +198,7 @@ TEST_CASE(
   bool diagnostics_requested = false;
   bool fail_diagnostics = true;
   peer.inject = [&](Stage stage, auto &payload) {
+    const std::size_t n = static_cast<std::size_t>(domain.resolution());
     // The left owner sends one extra normal-velocity face column.
     if (stage == Stage::velocity && payload.size() != halo * n * n)
       payload.resize(payload.size() - n * n * sizeof(float));

@@ -11,7 +11,8 @@ namespace flip {
 // right domain owns particles on the seam. IDs retain the initial input order.
 class LocalDomain {
  public:
-  explicit LocalDomain(bool left);
+  explicit LocalDomain(bool left, int resolution = MacGrid::resolution);
+  int resolution() const { return simulation.grid.cells.ny; }
   void reset(const sim::Particles &global);
   // Both peers call step with the same dt and an exchange for this pair.
   void step(float dt, Exchange &exchange);
@@ -50,7 +51,7 @@ class LocalDomain {
 // The in-process driver runs the same two endpoints as a distributed driver.
 class SplitSimulation {
  public:
-  SplitSimulation();
+  explicit SplitSimulation(int resolution = MacGrid::resolution);
   void reset(const sim::Particles &particles);
   void step(float dt);
   const LocalDomain &domain(bool left) const {

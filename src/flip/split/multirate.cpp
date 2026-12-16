@@ -18,7 +18,7 @@ using namespace split_detail;
 using sim::sync::WindowSchedule;
 
 namespace {
-using FaceValues = std::array<float, n * n>;
+using FaceValues = std::vector<float>;
 struct Interval {
   double dt;
   std::array<std::size_t, 2> step;
@@ -46,6 +46,7 @@ std::vector<Interval> interface_intervals(
 // donor updates. Own the seam normal velocity separately.
 void apply_donor_increment(MacGrid &grid, const MacGrid &donor, bool left,
                            float timestep_ratio) {
+  const int half = grid.cells.ny / 2;
   auto copy = [&](Field3D &field, const Field3D &previous, const Field3D &peer,
                   const Field3D &peer_previous, bool normal) {
     const int destination = left ? half + normal : 0;
@@ -91,6 +92,7 @@ double mean_pressure_jump(const SeamProjectionResult &left,
 
 void shift_owned_pressure(MacGrid &grid, bool left, double offset) {
   if (offset == 0) return;
+  const int half = grid.cells.ny / 2;
   const int begin = left ? 0 : halo;
   visit_columns(begin, half, grid.cells, [&](int i, int j, int k) {
     if (grid.cell_types[grid.cells.index(i, j, k)] == CellType::fluid)
@@ -115,12 +117,12 @@ void copy_prepared_grid(MacGrid &dst, const MacGrid &src) {
 }
 }  // namespace
 
-MultirateSimulation::MultirateSimulation()
-    : domains{std::make_unique<LocalDomain>(true),
-              std::make_unique<LocalDomain>(false)} {}
+MultirateSimulation::MultirateSimulation(int resolution)
+    : domains{std::make_unique<LocalDomain>(true, resolution),
+              std::make_unique<LocalDomain>(false, resolution)} {}
 
 void MultirateSimulation::reset(const Particles &particles) {
-  MultirateSimulation next;
+  MultirateSimulation next(domains[0]->resolution());
   for (auto &domain : next.domains) domain->reset(particles);
   domains.swap(next.domains);
   time = 0;
@@ -129,8 +131,8 @@ void MultirateSimulation::reset(const Particles &particles) {
 void MultirateSimulation::prepare_projection(LocalDomain &local,
                                              const LocalDomain &peer) {
   auto &sim = local.simulation;
-  const auto ghosts =
-      nearby_markers(peer.particles(), peer.ids(), peer.is_left);
+  const auto ghosts = nearby_markers(peer.particles(), peer.ids(), peer.is_left,
+                                     sim.grid.cells.spacing);
   const auto deposits =
       deposition_markers(local.particles(), local.ids(), ghosts, local.is_left);
   sim.grid.clear();
@@ -157,14 +159,18 @@ MultirateWindowResult MultirateSimulation::advance(double duration_seconds,
   if (max_iterations <= 0 || !(pressure_tolerance > 0) ||
       !std::isfinite(pressure_tolerance))
     throw std::invalid_argument("Invalid multirate convergence controls");
-  FaceValues velocity;
+  const int n = domains[0]->resolution();
+  const int half = n / 2;
+  const float h = domains[0]->simulation.grid.cells.spacing;
+  const std::size_t seam_size = std::size_t(n) * n;
+  FaceValues velocity(seam_size, 0.0f);
   for (int k = 0; k < n; ++k)
     for (int j = 0; j < n; ++j)
       velocity[k * n + j] = domains[0]->simulation.grid.velocity.u(half, j, k);
   const double damping =
       0.5 *
       std::min(1.0, 3.0 / std::max(schedules[0].size(), schedules[1].size()));
-  std::array<double, n * n> previous_residual{};
+  std::vector<double> previous_residual(seam_size, 0.0);
   bool has_previous_residual = false;
   bool constrain_net_flux = false;
   double relaxation = damping;
@@ -180,7 +186,7 @@ MultirateWindowResult MultirateSimulation::advance(double duration_seconds,
   {
     std::size_t wet = 0, markers = 0;
     bool sealed_start = false;
-    constexpr std::size_t domain_cells = std::size_t(half) * n * n;
+    const std::size_t domain_cells = std::size_t(half) * n * n;
     for (const auto &domain : start) {
       const auto &grid = domain->simulation.grid;
       markers += domain->particles().size();
@@ -342,7 +348,7 @@ MultirateWindowResult MultirateSimulation::advance(double duration_seconds,
     // continuity in that same temporal basis. Comparing each coarse step
     // pointwise against several fine steps would constrain time variation
     // that the common trace cannot represent.
-    std::array<double, n * n> impulse_jump{};
+    std::vector<double> impulse_jump(seam_size, 0.0);
     for (const auto &interval : intervals) {
       const auto &left = traces[0][interval.step[0]];
       const auto &right = traces[1][interval.step[1]];
@@ -358,7 +364,7 @@ MultirateWindowResult MultirateSimulation::advance(double duration_seconds,
           right_shift = jump;
       }
       for (std::size_t f = 0; f < velocity.size(); ++f) {
-        result.volume_m3 += velocity[f] * h * h * interval.dt;
+        result.volume_m3 += double(velocity[f]) * double(h) * h * interval.dt;
         if (left.wet[f] && right.wet[f])
           result.pressure_impulse_n_s +=
               0.5 *

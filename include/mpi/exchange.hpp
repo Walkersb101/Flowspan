@@ -10,6 +10,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <span>
 #include <vector>
 
@@ -35,9 +36,8 @@ struct Traffic {
 class MpiExchange final : public sync::Exchange {
  public:
   // Return the maximum packet size in bytes, or zero for size negotiation.
-  using PacketBound = std::size_t (*)(sync::Stage);
-  MpiExchange(MPI_Comm communicator, int peer,
-              PacketBound packet_bound = nullptr);
+  using PacketBound = std::function<std::size_t(sync::Stage)>;
+  MpiExchange(MPI_Comm communicator, int peer, PacketBound packet_bound = {});
 
   void begin_step(std::uint64_t step);
   void swap(sync::Stage stage, std::span<const std::byte> outgoing,

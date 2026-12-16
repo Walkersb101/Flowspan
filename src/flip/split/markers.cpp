@@ -92,7 +92,7 @@ Particles owned_markers(const Particles &global, bool left,
 
 std::vector<Marker> nearby_markers(const Particles &owned,
                                    const std::vector<std::uint64_t> &ids,
-                                   bool left) {
+                                   bool left, float h) {
   // Two ghost cell columns, plus a margin for the transfer stencil.
   return select(owned, ids, [&](float x) {
     return left ? x >= seam_x - (halo + 1) * h : x < seam_x + (halo + 1) * h;

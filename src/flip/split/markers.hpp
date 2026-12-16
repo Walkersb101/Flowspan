@@ -22,7 +22,7 @@ struct MarkerMigration {
 
 std::vector<Marker> nearby_markers(const sim::Particles &owned,
                                    const std::vector<std::uint64_t> &ids,
-                                   bool left);
+                                   bool left, float h);
 sim::Particles deposition_markers(const sim::Particles &owned,
                                   const std::vector<std::uint64_t> &ids,
                                   std::span<const Marker> ghosts, bool left);

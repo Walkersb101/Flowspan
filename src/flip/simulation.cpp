@@ -35,7 +35,16 @@ std::array<float, 3> sample_velocity(const sim::StaggeredFaces &velocity,
           sample(velocity.w, sim::StaggeredFaces::z_offset)};
 }
 
+sim::Lattice3D unit_cube_lattice(int resolution) {
+  if (resolution < 8 || resolution % 2 != 0)
+    throw std::invalid_argument(
+        "Grid resolution must be an even integer at least 8");
+  return {resolution, resolution, resolution, 1.0f / resolution};
+}
+
 }  // namespace
+
+MacGrid::MacGrid(int resolution) : MacGrid(unit_cube_lattice(resolution)) {}
 void MacGrid::clear() {
   for (auto *faces : {&velocity, &previous, &weight})
     for (auto *field : {&faces->u, &faces->v, &faces->w})
@@ -57,7 +66,7 @@ void MacGrid::enforce_walls() {
       velocity.w(i, j, 0) = velocity.w(i, j, cells.nz) = 0.0f;
 }
 
-Simulation::Simulation() { reset(); }
+Simulation::Simulation(int resolution) : grid(resolution) { reset(); }
 
 void Simulation::reset() { reset(initial); }
 
@@ -144,7 +153,7 @@ Diagnostics Simulation::diagnostics() const {
         (grid.velocity.u(i + 1, j, k) - grid.velocity.u(i, j, k) +
          grid.velocity.v(i, j + 1, k) - grid.velocity.v(i, j, k) +
          grid.velocity.w(i, j, k + 1) - grid.velocity.w(i, j, k)) /
-        MacGrid::spacing;
+        grid.cells.spacing;
     result.max_abs_divergence =
         std::max(result.max_abs_divergence, std::abs(divergence));
   }

@@ -25,10 +25,9 @@ using sim::mpi::MpiExchange;
 
 const MPI_Comm world = MPI_COMM_WORLD;
 
-std::size_t bounded_capacity(sim::sync::Stage stage) {
+std::size_t bounded_capacity(sim::sync::Stage stage, std::size_t n) {
   // Each StepExchange packet starts with four uint64_t fields.
   constexpr std::size_t split_header_bytes = 4 * sizeof(std::uint64_t);
-  constexpr std::size_t n = flip::MacGrid::resolution;
   switch (stage) {
     case sim::sync::Stage::pressure:
       return split_header_bytes + n * n * sizeof(double);
@@ -198,7 +197,10 @@ bool run(Scenario scenario, const Options &options, int rank) {
   if (reference && !verify_step(local, *reference, seen, scenario, rank, 0))
     return false;
 
-  MpiExchange exchange(world, 1 - rank, bounded_capacity);
+  const std::size_t n = static_cast<std::size_t>(local.resolution());
+  MpiExchange exchange(world, 1 - rank, [n](sim::sync::Stage stage) {
+    return bounded_capacity(stage, n);
+  });
   std::uint64_t pressure_exchanges = 0;
   double step_seconds = 0;
   check_mpi(MPI_Barrier(world));

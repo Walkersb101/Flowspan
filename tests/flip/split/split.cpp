@@ -163,3 +163,47 @@ TEST_CASE("Split stepping rejects nonpositive and nonfinite time steps",
   REQUIRE_THROWS_AS(split.step(std::numeric_limits<float>::infinity()),
                     std::invalid_argument);
 }
+
+TEST_CASE(
+    "Split simulation matches unsplit reference at non-default resolutions",
+    "[split]") {
+  REQUIRE_THROWS_AS(flip::LocalDomain(true, 6), std::invalid_argument);
+  REQUIRE_THROWS_AS(flip::LocalDomain(false, 15), std::invalid_argument);
+  REQUIRE_THROWS_AS(flip::SplitSimulation(6), std::invalid_argument);
+  REQUIRE_THROWS_AS(flip::SplitSimulation(17), std::invalid_argument);
+
+  for (int resolution : {16, 24}) {
+    CAPTURE(resolution);
+    sim::Particles particles;
+    append(particles, 0.49f, 0.30f, 0.20f, 8);
+    append(particles, 0.51f, 0.70f, 0.80f, -8);
+
+    flip::SplitSimulation split(resolution);
+    REQUIRE(split.domain(true).resolution() == resolution);
+    REQUIRE(split.domain(false).resolution() == resolution);
+    split.reset(particles);
+
+    flip::Simulation reference(resolution);
+    reference.particles = particles;
+
+    constexpr float dt = 0.02f;
+    split.step(dt);
+    reference.step(dt);
+
+    REQUIRE(split.left().size() == 1);
+    REQUIRE(split.right().size() == 1);
+    CHECK(split.flux_mismatch() < 1e-3);
+    CHECK(split.max_divergence() < 1e-2);
+    for (std::size_t source = 0; source < particles.size(); ++source) {
+      std::size_t i = 0;
+      const auto *migrated = side_containing(split, particles.z[source], i);
+      REQUIRE(migrated != nullptr);
+      CHECK(std::abs(migrated->x[i] - reference.particles.x[source]) < 1e-5f);
+      CHECK(std::abs(migrated->y[i] - reference.particles.y[source]) < 1e-5f);
+      CHECK(std::abs(migrated->z[i] - reference.particles.z[source]) < 1e-5f);
+      CHECK(std::abs(migrated->vx[i] - reference.particles.vx[source]) < 1e-4f);
+      CHECK(std::abs(migrated->vy[i] - reference.particles.vy[source]) < 1e-4f);
+      CHECK(std::abs(migrated->vz[i] - reference.particles.vz[source]) < 1e-4f);
+    }
+  }
+}

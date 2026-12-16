@@ -25,7 +25,7 @@ struct MultirateWindowResult {
 // time and both sets of owned markers intact.
 class MultirateSimulation {
  public:
-  MultirateSimulation();
+  explicit MultirateSimulation(int resolution = MacGrid::resolution);
   void reset(const Particles &particles);
   MultirateWindowResult advance(double duration_seconds, double left_limit,
                                 double right_limit, int max_iterations = 48,

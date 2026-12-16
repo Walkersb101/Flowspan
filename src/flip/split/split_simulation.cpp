@@ -8,7 +8,8 @@
 
 namespace flip {
 
-SplitSimulation::SplitSimulation() : left_domain(true), right_domain(false) {}
+SplitSimulation::SplitSimulation(int resolution)
+    : left_domain(true, resolution), right_domain(false, resolution) {}
 
 void SplitSimulation::reset(const Particles &particles) {
   left_domain.reset(particles);

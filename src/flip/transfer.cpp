@@ -19,7 +19,8 @@ void transfer_component(Field3D &face, Field3D &weight,
   };
   std::vector<FaceSum> packed(face.values.size());
   const int row = face.lattice.nx, plane = row * face.lattice.ny;
-  const float origin_x = face.lattice.origin[0] / MacGrid::spacing;
+  const float h = face.lattice.spacing;
+  const float origin_x = face.lattice.origin[0] / h;
   constexpr std::size_t block_size = 64;
   for (std::size_t first = 0; first < particles.size(); first += block_size) {
     const auto count = std::min(block_size, particles.size() - first);
@@ -32,14 +33,11 @@ void transfer_component(Field3D &face, Field3D &weight,
       // Form the world-grid coordinate before translating to the local
       // array so both domains use the unsplit interpolation weights.
       const auto [ix, tx] = sim::clamped_axis(
-          particles.x[first + i] / MacGrid::spacing - offset[0] - origin_x,
-          face.lattice.nx);
+          particles.x[first + i] / h - offset[0] - origin_x, face.lattice.nx);
       const auto [iy, ty] = sim::clamped_axis(
-          particles.y[first + i] / MacGrid::spacing - offset[1],
-          face.lattice.ny);
+          particles.y[first + i] / h - offset[1], face.lattice.ny);
       const auto [iz, tz] = sim::clamped_axis(
-          particles.z[first + i] / MacGrid::spacing - offset[2],
-          face.lattice.nz);
+          particles.z[first + i] / h - offset[2], face.lattice.nz);
       bases[i] = ix + row * iy + plane * iz;
       fractions_x[i] = tx;
       fractions_y[i] = ty;
@@ -79,16 +77,16 @@ void gather(const Particles &particles, std::vector<float> &velocity,
   for (std::size_t i = 0; i < blended.size(); ++i)
     blended[i] = current.values[i] - ratio * previous.values[i];
   const int row = current.lattice.nx, plane = row * current.lattice.ny;
-  const float origin_x = current.lattice.origin[0] / MacGrid::spacing;
+  const float h = current.lattice.spacing;
+  const float origin_x = current.lattice.origin[0] / h;
 #pragma omp parallel for simd
   for (std::size_t index = 0; index < particles.size(); ++index) {
     const auto [i, x] = sim::clamped_axis(
-        particles.x[index] / MacGrid::spacing - offsets[0] - origin_x,
-        current.lattice.nx);
-    const auto [j, y] = sim::clamped_axis(
-        particles.y[index] / MacGrid::spacing - offsets[1], current.lattice.ny);
-    const auto [k, z] = sim::clamped_axis(
-        particles.z[index] / MacGrid::spacing - offsets[2], current.lattice.nz);
+        particles.x[index] / h - offsets[0] - origin_x, current.lattice.nx);
+    const auto [j, y] = sim::clamped_axis(particles.y[index] / h - offsets[1],
+                                          current.lattice.ny);
+    const auto [k, z] = sim::clamped_axis(particles.z[index] / h - offsets[2],
+                                          current.lattice.nz);
     const int offset = i + row * j + plane * k;
     const float change =
         sim::trilinear(blended.data(), offset, row, plane, x, y, z);
