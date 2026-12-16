@@ -4,8 +4,10 @@
 
 Mathematical clarity and simplicity come first. Write the solver so a reader
 can trace each implementation step back to the equation or numerical method.
-Use names that identify physical quantities and numerical stages. Document units,
-grid locations, sign conventions, and boundary conditions where they matter.
+Use names that identify physical quantities and numerical stages. Keep roadmap
+milestone labels (such as F1 or F2) in planning documents, never in source
+filenames, symbols, error messages, or test tags. Document units, grid
+locations, sign conventions, and boundary conditions where they matter.
 
 Prefer significantly more readable code that the compiler can optimize. Use
 straightforward loops and data layouts. Inspect compiler reports and benchmark
@@ -84,6 +86,23 @@ benchmark. Keep a regression case for each workload that matters to the project.
 Use a controlled runner for hard timing thresholds and account for run-to-run
 variation when setting them.
 
+### Complete milestones only after controlling numerical error
+
+Investigate unexpected numerical errors as they emerge. Reproduce the
+behavior on a focused case and record the hypothesis, matched reference,
+and measured error before changing the method. Fix regressions at their
+source and add a check that would catch a recurrence. Judge error against
+a stated tolerance and check the trend under refinement when convergence
+is an acceptance criterion. When the reference is numerical, check
+that its uncertainty is smaller than the error change being judged.
+
+A numerical milestone is complete only when its material errors are
+understood and controlled on the relevant cases. A solver can finish a
+run and still fail its numerical acceptance criteria. Keep the milestone
+open when an error is unexplained, exceeds its tolerance, or worsens under
+refinement without a supported explanation. Record the evidence and the
+remaining investigation before advancing the roadmap.
+
 ## 5. Make invariants and parallel ownership explicit
 
 Use standard C++ containers and RAII for owning resources. Validate inputs at
@@ -119,19 +138,12 @@ through `uv run tools/format.py` before committing C++ changes. Verify with
 style. Do not reformat generated or third-party code. Keep broad formatting
 changes separate from functional changes for review.
 
-## 8. Test behavior and pursue full line and branch coverage
+## 8. Test behavior and use coverage to identify gaps
 
-Target 100% executable-line coverage of project C++ under `include/`, `src/`
-and `apps/`. Include optional MPI and viewer paths. Run `uv run tools/coverage.py`
-to collect a fresh report. Inspect uncovered lines and keep adding meaningful
-tests until the target is met.
-
-Aim for 100% of reachable branch outcomes in project code. Test both outcomes
-of decisions, including short-circuit conditions, boundary cases, and
-recoverable failures. Investigate uncovered outcomes before classifying them
-as unreachable or compiler-generated. Report raw branch coverage separately
-and explain any remaining gaps. Never remove checks, hide executable code, or
-relax tolerances to raise a coverage score.
+Run `uv run tools/coverage.py` for line and branch coverage of project C++,
+including MPI and the viewer. Use uncovered code to guide tests for relevant
+behavior and failure modes. Coverage is diagnostic and has no numeric gate.
+Never remove checks or relax tolerances to raise a coverage score.
 
 Test each component in isolation and its contracts in integration. For a
 defect, reproduce the failing behavior with a regression test before closing

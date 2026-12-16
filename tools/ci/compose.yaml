@@ -1,0 +1,25 @@
+services:
+  runner:
+    image: flowspan-actions-runner:2.339.0
+    build: .
+    init: true
+    restart: unless-stopped
+    entrypoint:
+      - /bin/bash
+      - -ec
+      - |
+        while [ ! -f .runner ]; do sleep 2; done
+        exec ./run.sh
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    cpus: 4
+    mem_limit: 4g
+    memswap_limit: 4g
+    pids_limit: 256
+    volumes:
+      - compiler-cache:/var/cache/flowspan-ccache
+
+volumes:
+  compiler-cache:

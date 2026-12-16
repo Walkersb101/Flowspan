@@ -5,41 +5,51 @@ on: [push, pull_request, workflow_dispatch]
 permissions:
   contents: read
 
+env:
+  CI_BUILD_JOBS: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && '4' || '2' }}
+
 jobs:
   format:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
       - run: pipx run --spec uv uv run tools/format.py --check
 
   coverage:
-    runs-on: ubuntu-24.04
+    runs-on: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'flowspan-ci' || 'ubuntu-24.04' }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
       - name: Install MPI and viewer dependencies
+        if: runner.environment == 'github-hosted'
         run: |
           sudo apt-get update
           sudo apt-get install -y libopenmpi-dev openmpi-bin libgl1-mesa-dev libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev
-      - name: Run instrumented tests and check line coverage
+      - name: Run instrumented tests and report coverage
         env:
           # Two-rank correctness tests can share a CPU slot on hosted runners.
           OMPI_MCA_rmaps_base_oversubscribe: "1"
-          CMAKE_BUILD_PARALLEL_LEVEL: "2"
-        run: pipx run --spec uv uv run tools/coverage.py
+          CMAKE_BUILD_PARALLEL_LEVEL: ${{ env.CI_BUILD_JOBS }}
+        run: ${{ runner.environment == 'self-hosted' && 'uv' || 'pipx run --spec uv uv' }} run tools/coverage.py
 
   test:
-    runs-on: ubuntu-24.04
+    runs-on: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'flowspan-ci' || 'ubuntu-24.04' }}
     strategy:
       fail-fast: false
       matrix:
         preset: [headless-debug, headless-release, sanitizers]
     steps:
       - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
       - name: Configure
         # Tests that exercise thread counts set their own team sizes.
         run: cmake --preset ${{ matrix.preset }} -DFLIP_TEST_OMP_THREADS=1
       - name: Build
-        run: cmake --build --preset ${{ matrix.preset }} -j 2
+        run: cmake --build --preset ${{ matrix.preset }} -j "$CI_BUILD_JOBS"
       - name: Test
-        run: ctest --preset ${{ matrix.preset }} --parallel 2
+        run: ctest --preset ${{ matrix.preset }} --parallel "$CI_BUILD_JOBS"

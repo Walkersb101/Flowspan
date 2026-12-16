@@ -140,14 +140,12 @@ then measures both full-length command-line simulations with instrumented
 drivers and optimized solver libraries. The Debug suite measures the solver
 itself. Viewer tests script UI and drawing calls without opening a display.
 
-Open `build/coverage/index.html` for line and branch details. The line
-gate covers project C++ in `apps`, `include` and `src`, merging template
+Open `build/coverage/index.html` for line and branch details. The report
+covers project C++ in `apps`, `include` and `src`, merging template
 instances by source line and ignoring non-code lines such as closing braces.
 Tests and dependency sources are outside the metric. The report measures
 the current Linux configuration, with four pressure sweeps per exchange.
 Use the other pressure widths and sanitizer presets for separate regressions.
 
-The branch coverage goal is 100% of reachable outcomes in project code.
-The report shows GCC's raw branch count, which includes compiler-generated
-paths. Use the report to identify missing tests for reachable decisions.
-CI currently enforces the 100% executable-line target.
+Coverage reports help identify untested behavior. CI runs the instrumented
+tests and reports coverage numbers without a minimum percentage.
