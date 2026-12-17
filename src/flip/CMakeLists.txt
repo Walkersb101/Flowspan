@@ -3,6 +3,7 @@ add_library(flip_core
     transfer.cpp
     deposited_mass_projection.cpp
     piston_projection.cpp
+    vorticity.cpp
     chimera.cpp
 )
 target_link_libraries(flip_core PUBLIC sim OpenMP::OpenMP_CXX)

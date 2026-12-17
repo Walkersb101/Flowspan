@@ -81,6 +81,7 @@ class Simulation {
   MacGrid grid;
   StepTimings timings;
   float flip_ratio = 0.95f;
+  float vorticity_confinement = 0.0f;
   explicit Simulation(int resolution = MacGrid::resolution);
   void reset();
   void reset(const Scenario &scenario);

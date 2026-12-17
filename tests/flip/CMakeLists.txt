@@ -7,5 +7,6 @@ target_sources(flip_tests PRIVATE
     parallel.cpp
     piston_projection.cpp
     simulation.cpp
+    vorticity.cpp
 )
 add_subdirectory(split)

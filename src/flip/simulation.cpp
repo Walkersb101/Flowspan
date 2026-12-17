@@ -10,6 +10,7 @@
 #include <utility>
 
 #include "flip/parallel.hpp"
+#include "flip/vorticity.hpp"
 #include "sim/sampling.hpp"
 
 namespace flip {
@@ -108,6 +109,9 @@ void Simulation::step(float dt) {
     throw std::invalid_argument("Time step must be finite and positive");
   if (!(flip_ratio >= 0 && flip_ratio <= 1))
     throw std::invalid_argument("FLIP ratio must be between zero and one");
+  if (!std::isfinite(vorticity_confinement) || vorticity_confinement < 0.0f)
+    throw std::invalid_argument(
+        "Vorticity confinement strength must be finite and non-negative");
 
   double start = omp_get_wtime();
   transfer_particles_to_grid();
@@ -121,6 +125,8 @@ void Simulation::step(float dt) {
 
   start = omp_get_wtime();
   apply_gravity(dt);
+  if (vorticity_confinement > 0.0f)
+    apply_vorticity_confinement(grid, dt, vorticity_confinement);
   timings.gravity_ms = (omp_get_wtime() - start) * 1000;
 
   start = omp_get_wtime();
