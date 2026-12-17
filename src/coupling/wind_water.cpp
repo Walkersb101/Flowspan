@@ -236,7 +236,7 @@ WindWaterfallSimulation::WindWaterfallSimulation(
     for (int j = 0; j < ny; ++j) {
       for (int i = 0; i < nx; ++i) {
         if (j == 0 || j == ny - 1 || k == 0 || k == nz - 1)
-          air_.set_solid(i, j, k);
+          air_.level(0).set_solid(i, j, k);
       }
     }
   }
@@ -245,6 +245,7 @@ WindWaterfallSimulation::WindWaterfallSimulation(
 void WindWaterfallSimulation::sync_cube_water_to_air() {
   const int nx = main_lattice_.nx, ny = main_lattice_.ny, nz = main_lattice_.nz;
   const auto &grid = chimera_.domain(0).grid;
+  auto &base_air = air_.level(0);
   for (int k = 1; k < nz - 1; ++k) {
     for (int j = 1; j < ny - 1; ++j) {
       for (int i = 0; i < nx; ++i) {
@@ -256,9 +257,43 @@ void WindWaterfallSimulation::sync_cube_water_to_air() {
                                          grid.velocity.v(i, j + 1, k));
           const double vz = half_cell * (grid.velocity.w(i, j, k) +
                                          grid.velocity.w(i, j, k + 1));
-          air_.set_solid(i, j, k, {vx, vy, vz});
-        } else if (air_.cell_state(i, j, k) == lbm::CellState::solid) {
-          air_.refill_fluid_cell(i, j, k);
+          base_air.set_solid(i, j, k, {vx, vy, vz});
+        } else if (base_air.cell_state(i, j, k) == lbm::CellState::solid) {
+          base_air.refill_fluid_cell(i, j, k);
+        }
+      }
+    }
+  }
+  // Mirror moving water obstacles onto any nested fine LBM levels.
+  const float h0 = main_lattice_.spacing;
+  for (int lvl = 1; lvl < air_.level_count(); ++lvl) {
+    auto &fine = air_.level(lvl);
+    const auto &flat = fine.lattice();
+    const float hf = flat.spacing;
+    for (int k = 1; k < flat.nz - 1; ++k) {
+      const float wz = flat.origin[2] + (float(k) + half_cell) * hf;
+      const int ck = std::clamp(
+          static_cast<int>((wz - main_lattice_.origin[2]) / h0), 0, nz - 1);
+      for (int j = 1; j < flat.ny - 1; ++j) {
+        const float wy = flat.origin[1] + (float(j) + half_cell) * hf;
+        const int cj = std::clamp(
+            static_cast<int>((wy - main_lattice_.origin[1]) / h0), 0, ny - 1);
+        for (int i = 1; i < flat.nx - 1; ++i) {
+          const float wx = flat.origin[0] + (float(i) + half_cell) * hf;
+          const int ci = std::clamp(
+              static_cast<int>((wx - main_lattice_.origin[0]) / h0), 0, nx - 1);
+          const auto idx = main_lattice_.index(ci, cj, ck);
+          if (grid.cell_types[idx] == flip::CellType::fluid) {
+            const double vx = half_cell * (grid.velocity.u(ci, cj, ck) +
+                                           grid.velocity.u(ci + 1, cj, ck));
+            const double vy = half_cell * (grid.velocity.v(ci, cj, ck) +
+                                           grid.velocity.v(ci, cj + 1, ck));
+            const double vz = half_cell * (grid.velocity.w(ci, cj, ck) +
+                                           grid.velocity.w(ci, cj, ck + 1));
+            fine.set_solid(i, j, k, {vx, vy, vz});
+          } else if (fine.cell_state(i, j, k) == lbm::CellState::solid) {
+            fine.refill_fluid_cell(i, j, k);
+          }
         }
       }
     }
@@ -283,9 +318,15 @@ void WindWaterfallSimulation::apply_air_drag_to_cube() {
     if (phi(ci, cj, ck) < phi_limit) continue;
 
     std::array<float, 3> u_air;
-    if (!sample_air_velocity(air_, main_lattice_,
-                             {p.x[idx], p.y[idx], p.z[idx]}, u_air))
+    if (air_.level_count() > 1) {
+      const auto u_d =
+          air_.sample_world_velocity({p.x[idx], p.y[idx], p.z[idx]});
+      u_air = {static_cast<float>(u_d[0]), static_cast<float>(u_d[1]),
+               static_cast<float>(u_d[2])};
+    } else if (!sample_air_velocity(air_.level(0), main_lattice_,
+                                    {p.x[idx], p.y[idx], p.z[idx]}, u_air)) {
       continue;
+    }
     const float rel_x = u_air[0] - p.vx[idx];
     const float rel_y = u_air[1] - p.vy[idx];
     const float rel_z = u_air[2] - p.vz[idx];

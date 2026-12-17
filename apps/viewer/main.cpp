@@ -134,22 +134,25 @@ std::unique_ptr<lbm::LbmSolver> make_lbm_wind_tunnel() {
   return solver;
 }
 
-void draw_lbm_field(const lbm::LbmSolver &solver, bool draw_obstacle) {
+void draw_lbm_field(const lbm::LbmSolver &solver, bool draw_obstacle,
+                    Color box_color = {100, 145, 185, 255}, int stride = 2) {
   const auto &lat = solver.lattice();
   const float h = lat.spacing;
   const float lx = lat.nx * h, ly = lat.ny * h, lz = lat.nz * h;
-  DrawCubeWires({lx * 0.5f, ly * 0.5f, lz * 0.5f}, lx, ly, lz,
-                {100, 145, 185, 255});
+  DrawCubeWires({lat.origin[0] + lx * 0.5f, lat.origin[1] + ly * 0.5f,
+                 lat.origin[2] + lz * 0.5f},
+                lx, ly, lz, box_color);
   if (draw_obstacle) {
-    DrawCubeWires({10.0f * h, 6.0f * h, 6.0f * h}, 4.0f * h, 4.0f * h, 4.0f * h,
-                  ORANGE);
+    DrawCubeWires({lat.origin[0] + 10.0f * h, lat.origin[1] + 6.0f * h,
+                   lat.origin[2] + 6.0f * h},
+                  4.0f * h, 4.0f * h, 4.0f * h, ORANGE);
   }
 
   const auto diag = solver.diagnostics();
   const float v_scale =
       diag.max_speed_ms > 1e-4 ? float(1.5 * h / diag.max_speed_ms) : 0.0f;
   rlBegin(RL_LINES);
-  for (int k = 1; k < lat.nz - 1; k += 2) {
+  for (int k = 1; k < lat.nz - 1; k += stride) {
     for (int j = 1; j < lat.ny - 1; ++j) {
       for (int i = 0; i < lat.nx; ++i) {
         if (solver.cell_state(i, j, k) == lbm::CellState::solid) continue;
@@ -165,9 +168,9 @@ void draw_lbm_field(const lbm::LbmSolver &solver, bool draw_obstacle) {
             static_cast<unsigned char>(180 + 50 * (1.0f - std::abs(2 * t - 1)));
         const auto b = static_cast<unsigned char>(245 * (1.0f - t));
         rlColor4ub(r, g, b, 255);
-        const float x = (i + 0.5f) * h;
-        const float y = (j + 0.5f) * h;
-        const float z = (k + 0.5f) * h;
+        const float x = lat.origin[0] + (i + 0.5f) * h;
+        const float y = lat.origin[1] + (j + 0.5f) * h;
+        const float z = lat.origin[2] + (k + 0.5f) * h;
         rlVertex3f(x, y, z);
         rlVertex3f(x + float(v[0]) * v_scale, y + float(v[1]) * v_scale,
                    z + float(v[2]) * v_scale);
@@ -209,6 +212,10 @@ std::unique_ptr<coupling::WindWaterfallSimulation> make_wind_water_scene() {
     dom.transfer_mode = flip::TransferMode::apic;
     dom.vorticity_confinement = 3.0f;
   }
+  // Adaptive 2:1 nested LBM patch around the waterfall splash zone & funnel
+  // bottom for higher-resolution air eddies where water impacts and exits.
+  sim->add_air_refinement_region({0.25f, 0.06f, 0.12f}, {0.90f, 0.45f, 0.50f},
+                                 2, 1);
   return sim;
 }
 
@@ -586,6 +593,10 @@ int main(int argc, char **argv) {
       draw_lbm_field(*lbm_solver, true);
     } else if (wind_mode()) {
       draw_lbm_field(wind_water->air(), false);
+      for (int lvl = 1; lvl < wind_water->nested_air().level_count(); ++lvl) {
+        draw_lbm_field(wind_water->nested_air().level(lvl), false,
+                       Color{230, 110, 245, 255}, 3);
+      }
       const float funnel_h = wind_water->options().funnel_left_height_m;
       if (funnel_h > 0.0f) {
         const auto &lat = wind_water->air().lattice();

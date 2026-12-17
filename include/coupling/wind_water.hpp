@@ -5,6 +5,7 @@
 
 #include "flip/chimera.hpp"
 #include "flip/simulation.hpp"
+#include "lbm/nested.hpp"
 #include "lbm/solver.hpp"
 #include "sim/lattice.hpp"
 #include "sim/source_sink.hpp"
@@ -90,7 +91,15 @@ class WindWaterfallSimulation {
 
   const flip::ChimeraSimulation &chimera() const { return chimera_; }
   flip::ChimeraSimulation &chimera() { return chimera_; }
-  const lbm::LbmSolver &air() const { return air_; }
+  const lbm::LbmSolver &air() const { return air_.level(0); }
+  const lbm::LbmNestedGrid &nested_air() const { return air_; }
+  lbm::LbmNestedGrid &nested_air() { return air_; }
+  int add_air_refinement_region(std::array<float, 3> world_min,
+                                std::array<float, 3> world_max,
+                                int refinement_factor, int buffer_cells = 2) {
+    return air_.add_refinement_region(world_min, world_max, refinement_factor,
+                                      buffer_cells);
+  }
   const sim::ParticleSource &source() const { return source_; }
   const sim::ParticleSink &sink() const { return sink_; }
   const WindWaterOptions &options() const { return options_; }
@@ -106,7 +115,7 @@ class WindWaterfallSimulation {
   sim::ParticleSource source_;
   sim::ParticleSink sink_;
   flip::ChimeraSimulation chimera_;
-  lbm::LbmSolver air_;
+  lbm::LbmNestedGrid air_;
   std::size_t total_emitted_ = 0;
   std::size_t total_drained_ = 0;
 
