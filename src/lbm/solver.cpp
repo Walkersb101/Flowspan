@@ -187,6 +187,31 @@ void LbmSolver::step(std::array<double, 3> body_accel_ms2) {
   }
 }
 
+std::array<double, d3q19_directions> LbmSolver::populations(int i, int j,
+                                                            int k) const {
+  const std::size_t idx = lattice_.index(i, j, k);
+  const std::size_t n = lattice_.size();
+  std::array<double, d3q19_directions> f_loc{};
+  for (std::size_t q = 0; q < d3q19_directions; ++q) {
+    f_loc[q] = f_[q * n + idx];
+  }
+  return f_loc;
+}
+
+void LbmSolver::set_populations(
+    int i, int j, int k, const std::array<double, d3q19_directions> &f_loc,
+    double rho_lb, std::array<double, 3> u_lb) {
+  const std::size_t idx = lattice_.index(i, j, k);
+  const std::size_t n = lattice_.size();
+  for (std::size_t q = 0; q < d3q19_directions; ++q) {
+    f_[q * n + idx] = f_loc[q];
+  }
+  rho_[idx] = rho_lb;
+  ux_[idx] = u_lb[0];
+  uy_[idx] = u_lb[1];
+  uz_[idx] = u_lb[2];
+}
+
 LbmDiagnostics LbmSolver::diagnostics() const {
   LbmDiagnostics diag;
   const std::size_t n = lattice_.size();

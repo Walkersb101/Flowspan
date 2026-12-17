@@ -105,6 +105,10 @@ class LbmSolver {
   std::array<double, 3> velocity_ms(int i, int j, int k) const {
     return units_.to_world_velocity(velocity_lb(i, j, k));
   }
+  std::array<double, d3q19_directions> populations(int i, int j, int k) const;
+  void set_populations(int i, int j, int k,
+                       const std::array<double, d3q19_directions> &f_loc,
+                       double rho_lb, std::array<double, 3> u_lb);
   LbmDiagnostics diagnostics() const;
 
  private:
