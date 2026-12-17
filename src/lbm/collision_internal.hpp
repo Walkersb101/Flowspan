@@ -18,7 +18,7 @@ inline constexpr double spacing_match_tolerance = 1e-6;
 // Smagorinsky closure constant: 4 * (1/cs^2)^2 * (1/2) = 18 in
 // tau_eff = (tau_0 + sqrt(tau_0^2 + 18 C_s^2 Q / rho)) / 2.
 inline constexpr double smagorinsky_closure_factor = 18.0;
-inline constexpr std::size_t parallel_lbm_cell_threshold = 4096;
+inline constexpr std::size_t parallel_lbm_cell_threshold = 32768;
 
 inline void validate_units(const LbmUnits &units) {
   if (!std::isfinite(units.dx_m) || units.dx_m <= 0.0 ||

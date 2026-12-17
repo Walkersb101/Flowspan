@@ -41,7 +41,7 @@ void apply_vorticity_confinement(MacGrid &grid, float dt, float strength) {
   const float h = cells.spacing;
   const float inv_2h = 0.5f / h;
   const float scale = strength * h;
-  const bool run_parallel = cell_count >= kParallelCellThreshold;
+  const bool run_parallel = cell_count >= parallel_cell_threshold;
 
   // Stage 1: Interpolate staggered MAC velocities to cell centers.
   std::vector<float> uc(cell_count, 0.0f);

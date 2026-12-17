@@ -9,10 +9,11 @@
 
 namespace flip {
 
-// Minimum particle counts before spawning OpenMP threads, avoiding barrier
-// overhead on small grids.
-inline constexpr std::size_t parallel_particle_threshold = 16384;
-inline constexpr std::size_t parallel_scatter_threshold = 8192;
+// Minimum particle/cell counts before spawning OpenMP threads, avoiding barrier
+// overhead on small-to-medium grids (<= 32^3).
+inline constexpr std::size_t parallel_particle_threshold = 65536;
+inline constexpr std::size_t parallel_scatter_threshold = 65536;
+inline constexpr std::size_t parallel_cell_threshold = 65536;
 
 template <std::ranges::random_access_range Range, class Operation>
   requires std::ranges::sized_range<Range>
