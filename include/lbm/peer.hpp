@@ -57,6 +57,13 @@ class LbmPeer {
   // Marks a global cell as fluid on interior and/or periodic ghost planes.
   void set_fluid(int global_i, int j, int k);
 
+  // Transitions a solid global cell back to fluid and initializes its
+  // populations from neighboring interior fluid cells (or fallback velocity)
+  // when owned by this rank, and updates periodic ghost planes if matched.
+  void refill_fluid_cell(int global_i, int j, int k,
+                         std::array<double, 3> fallback_velocity_ms = {0, 0,
+                                                                       0});
+
   // Advances one LBM timestep:
   //   1. Collide & stream on interior cells padded_i in [1, nx_local].
   //   2. Pack & exchange 5 outgoing populations on each x-halo plane.
@@ -78,6 +85,9 @@ class LbmPeer {
   // Local interior queries take local_i in [0, nx_local), j in [0, ny),
   // k in [0, nz).
   CellState cell_state(int local_i, int j, int k) const;
+  // Padded cell state query for padded_i in [0, nx_local + 2), including
+  // left ghost (0) and right ghost (nx_local + 1).
+  CellState padded_cell_state(int padded_i, int j, int k) const;
   double density_lb(int local_i, int j, int k) const;
   double gauge_pressure_pa(int local_i, int j, int k) const;
   std::array<double, 3> velocity_lb(int local_i, int j, int k) const;

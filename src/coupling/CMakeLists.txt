@@ -1,5 +1,7 @@
 add_library(sim_coupling
+    adapters.cpp
     wind_water.cpp
+    world_coupler.cpp
 )
 target_link_libraries(sim_coupling PUBLIC flip_core lbm_core)
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")

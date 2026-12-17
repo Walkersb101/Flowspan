@@ -1,4 +1,5 @@
 add_subdirectory(chimera)
+add_subdirectory(coupling)
 add_subdirectory(headless)
 add_subdirectory(lbm)
 add_subdirectory(wave)

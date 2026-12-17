@@ -134,6 +134,64 @@ void LbmPeer::set_fluid(int global_i, int j, int k) {
   }
 }
 
+void LbmPeer::refill_fluid_cell(int global_i, int j, int k,
+                                std::array<double, 3> fallback_velocity_ms) {
+  if (global_i < 0 || global_i >= global_lattice_.nx || j < 0 ||
+      j >= global_lattice_.ny || k < 0 || k >= global_lattice_.nz) {
+    throw std::out_of_range(
+        "LbmPeer::refill_fluid_cell global index out of range");
+  }
+  if (owns_global_x(global_i)) {
+    const int padded_i = global_i - x_offset_ + 1;
+    const std::size_t idx = index(padded_i, j, k);
+    if (states_[idx] == CellState::solid) {
+      const int ny = global_lattice_.ny;
+      const int nz = global_lattice_.nz;
+      double rho_sum = 0.0;
+      std::array<double, 3> u_sum{0.0, 0.0, 0.0};
+      int count = 0;
+      for (std::size_t q = 1; q < d3q19_directions; ++q) {
+        const int ni = padded_i + d3q19_c[q][0];
+        if (ni < 1 || ni > nx_local_) continue;
+        const int nj = detail::wrap_index(j + d3q19_c[q][1], ny);
+        const int nk = detail::wrap_index(k + d3q19_c[q][2], nz);
+        const std::size_t n_idx = index(ni, nj, nk);
+        if (states_[n_idx] != CellState::fluid) continue;
+        rho_sum += rho_[n_idx];
+        u_sum[0] += ux_[n_idx];
+        u_sum[1] += uy_[n_idx];
+        u_sum[2] += uz_[n_idx];
+        ++count;
+      }
+      const double rho_init = count > 0 ? rho_sum / double(count) : 1.0;
+      const std::array<double, 3> u_init =
+          count > 0 ? std::array<double, 3>{u_sum[0] / double(count),
+                                            u_sum[1] / double(count),
+                                            u_sum[2] / double(count)}
+                    : units_.to_lattice_velocity(fallback_velocity_ms);
+      states_[idx] = CellState::fluid;
+      wall_ux_[idx] = wall_uy_[idx] = wall_uz_[idx] = 0.0;
+      rho_[idx] = rho_init;
+      ux_[idx] = u_init[0];
+      uy_[idx] = u_init[1];
+      uz_[idx] = u_init[2];
+      const std::size_t n = padded_size();
+      for (std::size_t q = 0; q < d3q19_directions; ++q) {
+        f_[q * n + idx] = d3q19_equilibrium(q, rho_init, u_init);
+      }
+    }
+  }
+  const int left_global =
+      (x_offset_ - 1 + global_lattice_.nx) % global_lattice_.nx;
+  if (global_i == left_global) {
+    set_fluid_at(0, j, k);
+  }
+  const int right_global = (x_offset_ + nx_local_) % global_lattice_.nx;
+  if (global_i == right_global) {
+    set_fluid_at(nx_local_ + 1, j, k);
+  }
+}
+
 void LbmPeer::step(std::array<double, 3> body_accel_ms2) {
   const int ny = global_lattice_.ny;
   const int nz = global_lattice_.nz;
@@ -281,6 +339,11 @@ void LbmPeer::step(std::array<double, 3> body_accel_ms2) {
 CellState LbmPeer::cell_state(int local_i, int j, int k) const {
   assert(local_i >= 0 && local_i < nx_local_);
   return states_[index(local_i + 1, j, k)];
+}
+
+CellState LbmPeer::padded_cell_state(int padded_i, int j, int k) const {
+  assert(padded_i >= 0 && padded_i < padded_nx_);
+  return states_[index(padded_i, j, k)];
 }
 
 double LbmPeer::density_lb(int local_i, int j, int k) const {
