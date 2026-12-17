@@ -19,6 +19,9 @@ struct LbmUnits {
   double dt_s = 1.0e-3;
   double density_kg_m3 = 1.225;
   double kinematic_viscosity_m2_s = 1.5e-5;
+  // Smagorinsky constant C_s for subgrid-scale eddy viscosity. 0 disables LES
+  // (pure laminar TRT). Typical values are 0.1 - 0.2.
+  double smagorinsky_cs = 0.0;
 
   double velocity_scale_ms() const { return dx_m / dt_s; }
   double lattice_viscosity() const {

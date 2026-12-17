@@ -3,6 +3,7 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <cmath>
+#include <stdexcept>
 
 TEST_CASE("LbmUnits round-trips velocity and gauge pressure in SI", "[lbm]") {
   const lbm::LbmUnits units{0.05, 1e-3, 1.225, 1.5e-5};
@@ -113,4 +114,71 @@ TEST_CASE("D3Q19 TRT LBM lid-driven cavity stays bounded and recirculates",
   // Top fluid moves with the lid (+x), bottom fluid recirculates (-x).
   CHECK(solver.velocity_ms(n / 2, n - 2, n / 2)[0] > 0.05);
   CHECK(solver.velocity_ms(n / 2, 2, n / 2)[0] < -0.005);
+}
+
+TEST_CASE("Smagorinsky LES stays finite and bounded at low viscosity",
+          "[lbm]") {
+  // Wind-driven channel (periodic in x) past a square bluff body at
+  // nu = 5e-4 m^2/s (tau+ - 0.5 = 3 nu dt / dx^2 = 1.2e-3, near the laminar
+  // stability limit).
+  constexpr int nx = 24, ny = 14, nz = 10;
+  constexpr double dx = 0.05;
+  constexpr double dt = 0.002;
+  constexpr double nu = 0.0005;
+  constexpr double smagorinsky_cs = 0.15;
+  constexpr double mach_limit = 0.3;
+  constexpr double lattice_sound_speed = 0.57735026918962576;  // 1 / sqrt(3)
+  const lbm::LbmUnits units{dx, dt, 1.225, nu, smagorinsky_cs};
+  lbm::LbmSolver solver(sim::Lattice3D(nx, ny, nz, static_cast<float>(dx)),
+                        units);
+  for (int k = 0; k < nz; ++k) {
+    for (int j = 0; j < ny; ++j) {
+      for (int i = 0; i < nx; ++i) {
+        const bool wall = (j == 0 || j == ny - 1 || k == 0 || k == nz - 1);
+        const bool body =
+            (i >= 8 && i < 11 && j >= 5 && j < 9 && k >= 3 && k < 7);
+        if (wall || body) solver.set_solid(i, j, k);
+      }
+    }
+  }
+
+  constexpr double gx = 2.0;  // m/s^2
+  const double speed_limit_ms =
+      mach_limit * lattice_sound_speed * units.velocity_scale_ms();
+  double max_ke_lb = 0.0;
+  double ke_first_half_max = 0.0;
+  constexpr int steps = 600;
+  for (int step = 0; step < steps; ++step) {
+    solver.step({gx, 0.0, 0.0});
+    const auto d = solver.diagnostics();
+    REQUIRE(std::isfinite(d.kinetic_energy_lb));
+    REQUIRE(d.max_speed_ms < speed_limit_ms);
+    max_ke_lb = std::max(max_ke_lb, d.kinetic_energy_lb);
+    if (step < steps / 2)
+      ke_first_half_max = std::max(ke_first_half_max, d.kinetic_energy_lb);
+  }
+  // Forced flow approaches a saturated state: no exponential growth.
+  CHECK(max_ke_lb < 3.0 * ke_first_half_max + 1e-12);
+  CHECK(solver.diagnostics().max_speed_ms > 0.1);
+}
+
+TEST_CASE("Smagorinsky LES leaves a resting box exactly at rest", "[lbm]") {
+  const lbm::LbmUnits units{0.05, 1e-3, 1.225, 5e-4, 0.15};
+  lbm::LbmSolver solver(sim::Lattice3D(8, 8, 8, 0.05f), units);
+  for (int k = 0; k < 8; ++k)
+    for (int j = 0; j < 8; ++j)
+      for (int i = 0; i < 8; ++i)
+        if (i == 0 || i == 7 || j == 0 || j == 7 || k == 0 || k == 7)
+          solver.set_solid(i, j, k);
+  const auto initial = solver.diagnostics();
+  for (int step = 0; step < 50; ++step) solver.step();
+  const auto d = solver.diagnostics();
+  CHECK(d.total_mass_lb == Catch::Approx(initial.total_mass_lb).margin(1e-12));
+  CHECK(d.max_speed_ms < 1e-12);
+}
+
+TEST_CASE("Smagorinsky LES rejects negative constants", "[lbm]") {
+  const lbm::LbmUnits units{0.05, 1e-3, 1.225, 5e-4, -0.1};
+  CHECK_THROWS_AS(lbm::LbmSolver(sim::Lattice3D(4, 4, 4, 0.05f), units),
+                  std::invalid_argument);
 }

@@ -25,7 +25,9 @@ struct WindWaterOptions {
   float funnel_left_height_m = 0.0f;
   // Physical air properties for the LBM solver.
   double air_density_kg_m3 = 1.225;
-  double air_kinematic_viscosity_m2_s = 0.015;
+  double air_kinematic_viscosity_m2_s = 0.0015;
+  // Smagorinsky constant for subgrid air turbulence (0 = laminar).
+  double air_smagorinsky_cs = 0.15;
   float water_flip_ratio = 0.95f;
 };
 

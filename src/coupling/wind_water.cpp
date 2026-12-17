@@ -9,6 +9,7 @@ namespace {
 
 inline constexpr float half_cell = 0.5f;
 inline constexpr float surface_phi_band_cells = 1.5f;
+inline constexpr double min_stencil_weight = 1.0e-6;
 
 lbm::LbmUnits make_air_units(const sim::Lattice3D &lattice, float flip_dt,
                              const WindWaterOptions &options) {
@@ -21,7 +22,58 @@ lbm::LbmUnits make_air_units(const sim::Lattice3D &lattice, float flip_dt,
       double(flip_dt) / double(options.lbm_substeps),
       options.air_density_kg_m3,
       options.air_kinematic_viscosity_m2_s,
+      options.air_smagorinsky_cs,
   };
+}
+
+// Trilinear sampling of the LBM air velocity (m/s) at a world position.
+// Cell-centered velocities live at (i + 1/2) h. Stencil weights are
+// w = prod_axis (1 - |x - x_c| / h); weights of solid/water, wall, or
+// out-of-range cells are dropped and the rest renormalized, so the sample
+// is the weighted mean over active air cells only. Periodic in x.
+// Returns false if no active air cell has non-zero weight.
+bool sample_air_velocity(const lbm::LbmSolver &air,
+                         const sim::Lattice3D &lattice,
+                         std::array<float, 3> position,
+                         std::array<float, 3> &u_air_ms) {
+  const int nx = lattice.nx, ny = lattice.ny, nz = lattice.nz;
+  const float h = lattice.spacing;
+  const float gx = (position[0] - lattice.origin[0]) / h - half_cell;
+  const float gy = (position[1] - lattice.origin[1]) / h - half_cell;
+  const float gz = (position[2] - lattice.origin[2]) / h - half_cell;
+  const int i0 = static_cast<int>(std::floor(gx));
+  const int j0 = static_cast<int>(std::floor(gy));
+  const int k0 = static_cast<int>(std::floor(gz));
+  const float fx = gx - float(i0), fy = gy - float(j0), fz = gz - float(k0);
+
+  double weight_sum = 0.0;
+  std::array<double, 3> u_sum{0.0, 0.0, 0.0};
+  for (int dk = 0; dk <= 1; ++dk) {
+    const int nk = k0 + dk;
+    if (nk < 1 || nk >= nz - 1) continue;
+    const double wz = dk ? fz : 1.0f - fz;
+    for (int dj = 0; dj <= 1; ++dj) {
+      const int nj = j0 + dj;
+      if (nj < 1 || nj >= ny - 1) continue;
+      const double wy = dj ? fy : 1.0f - fy;
+      for (int di = 0; di <= 1; ++di) {
+        const int ni = ((i0 + di) % nx + nx) % nx;
+        if (air.cell_state(ni, nj, nk) != lbm::CellState::fluid) continue;
+        const double wx = di ? fx : 1.0f - fx;
+        const double w = wx * wy * wz;
+        const auto u = air.velocity_ms(ni, nj, nk);
+        u_sum[0] += w * u[0];
+        u_sum[1] += w * u[1];
+        u_sum[2] += w * u[2];
+        weight_sum += w;
+      }
+    }
+  }
+  if (weight_sum <= min_stencil_weight) return false;
+  const double inv_w = 1.0 / weight_sum;
+  u_air_ms = {float(u_sum[0] * inv_w), float(u_sum[1] * inv_w),
+              float(u_sum[2] * inv_w)};
+  return true;
 }
 
 }  // namespace
@@ -113,31 +165,13 @@ void WindWaterSimulation::apply_air_drag_to_water() {
     // Only apply aerodynamic wind drag near the free surface.
     if (phi(ci, cj, ck) < phi_limit) continue;
 
-    // Average neighboring active air cells around this surface marker.
-    double ax = 0.0, ay = 0.0, az = 0.0;
-    int air_neighbors = 0;
-    for (int dk = -1; dk <= 1; ++dk) {
-      const int nk = ck + dk;
-      if (nk < 1 || nk >= nz - 1) continue;
-      for (int dj = -1; dj <= 1; ++dj) {
-        const int nj = cj + dj;
-        if (nj < 1 || nj >= ny - 1) continue;
-        for (int di = -1; di <= 1; ++di) {
-          const int ni = (ci + di + nx) % nx;
-          if (air_.cell_state(ni, nj, nk) != lbm::CellState::fluid) continue;
-          const auto u_air = air_.velocity_ms(ni, nj, nk);
-          ax += u_air[0];
-          ay += u_air[1];
-          az += u_air[2];
-          ++air_neighbors;
-        }
-      }
-    }
-    if (air_neighbors == 0) continue;
-    const float inv_n = 1.0f / float(air_neighbors);
-    const float rel_x = float(ax) * inv_n - p.vx[idx];
-    const float rel_y = float(ay) * inv_n - p.vy[idx];
-    const float rel_z = float(az) * inv_n - p.vz[idx];
+    std::array<float, 3> u_air;
+    if (!sample_air_velocity(air_, lattice_, {p.x[idx], p.y[idx], p.z[idx]},
+                             u_air))
+      continue;
+    const float rel_x = u_air[0] - p.vx[idx];
+    const float rel_y = u_air[1] - p.vy[idx];
+    const float rel_z = u_air[2] - p.vz[idx];
     const float rel_speed =
         std::sqrt(rel_x * rel_x + rel_y * rel_y + rel_z * rel_z);
     const float factor = options_.drag_coefficient * rel_speed * flip_dt_;
@@ -244,30 +278,13 @@ void WindWaterfallSimulation::apply_air_drag_to_cube() {
         static_cast<int>((p.z[idx] - main_lattice_.origin[2]) / h), 0, nz - 1);
     if (phi(ci, cj, ck) < phi_limit) continue;
 
-    double ax = 0.0, ay = 0.0, az = 0.0;
-    int air_neighbors = 0;
-    for (int dk = -1; dk <= 1; ++dk) {
-      const int nk = ck + dk;
-      if (nk < 1 || nk >= nz - 1) continue;
-      for (int dj = -1; dj <= 1; ++dj) {
-        const int nj = cj + dj;
-        if (nj < 1 || nj >= ny - 1) continue;
-        for (int di = -1; di <= 1; ++di) {
-          const int ni = (ci + di + nx) % nx;
-          if (air_.cell_state(ni, nj, nk) != lbm::CellState::fluid) continue;
-          const auto u_air = air_.velocity_ms(ni, nj, nk);
-          ax += u_air[0];
-          ay += u_air[1];
-          az += u_air[2];
-          ++air_neighbors;
-        }
-      }
-    }
-    if (air_neighbors == 0) continue;
-    const float inv_n = 1.0f / float(air_neighbors);
-    const float rel_x = float(ax) * inv_n - p.vx[idx];
-    const float rel_y = float(ay) * inv_n - p.vy[idx];
-    const float rel_z = float(az) * inv_n - p.vz[idx];
+    std::array<float, 3> u_air;
+    if (!sample_air_velocity(air_, main_lattice_,
+                             {p.x[idx], p.y[idx], p.z[idx]}, u_air))
+      continue;
+    const float rel_x = u_air[0] - p.vx[idx];
+    const float rel_y = u_air[1] - p.vy[idx];
+    const float rel_z = u_air[2] - p.vz[idx];
     const float rel_speed =
         std::sqrt(rel_x * rel_x + rel_y * rel_y + rel_z * rel_z);
     const float factor = options_.drag_coefficient * rel_speed * flip_dt_;

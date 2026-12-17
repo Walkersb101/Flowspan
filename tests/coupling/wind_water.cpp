@@ -71,7 +71,7 @@ TEST_CASE(
 
   coupling::WindWaterOptions no_wind;
   no_wind.wind_accel_ms2 = {0.0, 0.0, 0.0};
-  no_wind.drag_coefficient = 0.8f;
+  no_wind.drag_coefficient = 1.5f;
 
   coupling::WindWaterOptions strong_wind = no_wind;
   strong_wind.wind_accel_ms2 = {6.0, 0.0, 0.0};
@@ -96,4 +96,40 @@ TEST_CASE(
   CHECK(mean_x(windy.chimera().domain(0).particles) >
         mean_x(calm.chimera().domain(0).particles) + 0.01);
   CHECK(windy.total_emitted() > 0);
+}
+
+TEST_CASE(
+    "Turbulent-air defaults keep wind-driven water stable with energy bound",
+    "[coupling][lbm][flip]") {
+  constexpr float h = 0.05f;
+  constexpr double mach_limit = 0.3;
+  coupling::WindWaterOptions opts;
+  CHECK(opts.air_smagorinsky_cs == 0.15);
+  CHECK(opts.air_kinematic_viscosity_m2_s == 0.0015);
+  opts.wind_accel_ms2 = {2.0, 0.0, 0.0};
+  coupling::WindWaterSimulation sim(sim::Lattice3D(16, 10, 8, h), 0.008f, opts);
+  sim.seed_water_block({0.0f, 0.0f, 0.0f}, {0.80f, 0.20f, 0.40f}, {32, 8, 16});
+  for (int step = 0; step < 60; ++step) {
+    sim.step();
+    const auto d = sim.diagnostics();
+    REQUIRE(std::isfinite(d.max_air_speed_ms));
+    CHECK(d.max_air_mach < mach_limit);
+    CHECK(d.max_water_speed_ms < 4.0f);
+    CHECK(d.max_water_divergence < 5e-3f);
+  }
+}
+
+TEST_CASE("Hydrostatic rest holds with trilinear air drag and LES",
+          "[coupling][lbm][flip]") {
+  constexpr float h = 0.05f;
+  coupling::WindWaterOptions opts;
+  opts.wind_accel_ms2 = {0.0, 0.0, 0.0};
+  coupling::WindWaterSimulation sim(sim::Lattice3D(16, 10, 8, h), 0.008f, opts);
+  sim.seed_water_block({0.0f, 0.0f, 0.0f}, {0.80f, 0.20f, 0.40f}, {32, 8, 16});
+  for (int step = 0; step < 40; ++step) {
+    sim.step();
+    const auto d = sim.diagnostics();
+    CHECK(d.max_water_speed_ms < 0.05f);
+    CHECK(d.max_air_speed_ms < 0.05);
+  }
 }
