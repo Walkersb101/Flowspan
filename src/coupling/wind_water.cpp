@@ -309,41 +309,47 @@ void WindWaterfallSimulation::sync_cube_water_to_air() {
 
 void WindWaterfallSimulation::apply_air_drag_to_cube() {
   if (options_.drag_coefficient <= 0.0f) return;
-  const int nx = main_lattice_.nx, ny = main_lattice_.ny, nz = main_lattice_.nz;
-  const float h = main_lattice_.spacing;
-  const float phi_limit = -surface_phi_band_cells * h;
-  auto &p = chimera_.domain(0).particles;
-  const auto &phi = chimera_.domain(0).grid.phi;
+  const int outlet_idx = outlet_domain_index();
+  for (int d = 0; d < outlet_idx; ++d) {
+    const auto &spec = chimera_.spec(d);
+    const auto &lat = spec.lattice;
+    const float h = lat.spacing;
+    const float phi_limit = -surface_phi_band_cells * h;
+    auto &p = chimera_.domain(d).particles;
+    const auto &phi = chimera_.domain(d).grid.phi;
 
-  for (std::size_t idx = 0; idx < p.size(); ++idx) {
-    const int ci = std::clamp(
-        static_cast<int>((p.x[idx] - main_lattice_.origin[0]) / h), 0, nx - 1);
-    const int cj = std::clamp(
-        static_cast<int>((p.y[idx] - main_lattice_.origin[1]) / h), 0, ny - 1);
-    const int ck = std::clamp(
-        static_cast<int>((p.z[idx] - main_lattice_.origin[2]) / h), 0, nz - 1);
-    if (phi(ci, cj, ck) < phi_limit) continue;
+    for (std::size_t idx = 0; idx < p.size(); ++idx) {
+      const int ci = std::clamp(
+          static_cast<int>((p.x[idx] - lat.origin[0]) / h), 0, lat.nx - 1);
+      const int cj = std::clamp(
+          static_cast<int>((p.y[idx] - lat.origin[1]) / h), 0, lat.ny - 1);
+      const int ck = std::clamp(
+          static_cast<int>((p.z[idx] - lat.origin[2]) / h), 0, lat.nz - 1);
+      if (phi(ci, cj, ck) < phi_limit) continue;
 
-    std::array<float, 3> u_air;
-    if (air_.level_count() > 1) {
-      const auto u_d =
-          air_.sample_world_velocity({p.x[idx], p.y[idx], p.z[idx]});
-      u_air = {static_cast<float>(u_d[0]), static_cast<float>(u_d[1]),
-               static_cast<float>(u_d[2])};
-    } else if (!sample_air_velocity(air_.level(0), main_lattice_,
-                                    {p.x[idx], p.y[idx], p.z[idx]}, u_air)) {
-      continue;
+      const auto world_pos =
+          spec.transform.point_to_world({p.x[idx], p.y[idx], p.z[idx]});
+      std::array<float, 3> u_air_world;
+      if (air_.level_count() > 1) {
+        const auto u_d = air_.sample_world_velocity(world_pos);
+        u_air_world = {static_cast<float>(u_d[0]), static_cast<float>(u_d[1]),
+                       static_cast<float>(u_d[2])};
+      } else if (!sample_air_velocity(air_.level(0), main_lattice_, world_pos,
+                                      u_air_world)) {
+        continue;
+      }
+      const auto u_air = spec.transform.vector_to_local(u_air_world);
+      const float rel_x = u_air[0] - p.vx[idx];
+      const float rel_y = u_air[1] - p.vy[idx];
+      const float rel_z = u_air[2] - p.vz[idx];
+      const float rel_speed =
+          std::sqrt(rel_x * rel_x + rel_y * rel_y + rel_z * rel_z);
+      const float factor = options_.drag_coefficient * rel_speed * flip_dt_;
+      const float alpha = factor / (1.0f + factor);
+      p.vx[idx] += alpha * rel_x;
+      p.vy[idx] += alpha * rel_y;
+      p.vz[idx] += alpha * rel_z;
     }
-    const float rel_x = u_air[0] - p.vx[idx];
-    const float rel_y = u_air[1] - p.vy[idx];
-    const float rel_z = u_air[2] - p.vz[idx];
-    const float rel_speed =
-        std::sqrt(rel_x * rel_x + rel_y * rel_y + rel_z * rel_z);
-    const float factor = options_.drag_coefficient * rel_speed * flip_dt_;
-    const float alpha = factor / (1.0f + factor);
-    p.vx[idx] += alpha * rel_x;
-    p.vy[idx] += alpha * rel_y;
-    p.vz[idx] += alpha * rel_z;
   }
 }
 
@@ -374,16 +380,29 @@ void WindWaterfallSimulation::step() {
     // (x - ox)/lx)
     const float nx_f = h_left * inv_len;
     const float ny_f = lx * inv_len;
-    auto &p = chimera_.domain(0).particles;
-    for (std::size_t idx = 0; idx < p.size(); ++idx) {
-      const float x_local = std::clamp(p.x[idx] - ox, 0.0f, lx);
-      const float y_floor = oy + h_left * (1.0f - x_local / lx);
-      if (p.y[idx] < y_floor) {
-        p.y[idx] = y_floor;
-        const float vn = p.vx[idx] * nx_f + p.vy[idx] * ny_f;
-        if (vn < 0.0f) {
-          p.vx[idx] -= vn * nx_f;
-          p.vy[idx] -= vn * ny_f;
+    const int outlet_idx = outlet_domain_index();
+    for (int d = 0; d < outlet_idx; ++d) {
+      const auto &xform = chimera_.spec(d).transform;
+      auto &p = chimera_.domain(d).particles;
+      for (std::size_t idx = 0; idx < p.size(); ++idx) {
+        const auto wp = xform.point_to_world({p.x[idx], p.y[idx], p.z[idx]});
+        const float x_local = std::clamp(wp[0] - ox, 0.0f, lx);
+        const float y_floor = oy + h_left * (1.0f - x_local / lx);
+        if (wp[1] < y_floor) {
+          const auto lp = xform.point_to_local({wp[0], y_floor, wp[2]});
+          p.x[idx] = lp[0];
+          p.y[idx] = lp[1];
+          p.z[idx] = lp[2];
+          auto wv = xform.vector_to_world({p.vx[idx], p.vy[idx], p.vz[idx]});
+          const float vn = wv[0] * nx_f + wv[1] * ny_f;
+          if (vn < 0.0f) {
+            wv[0] -= vn * nx_f;
+            wv[1] -= vn * ny_f;
+            const auto lv = xform.vector_to_local(wv);
+            p.vx[idx] = lv[0];
+            p.vy[idx] = lv[1];
+            p.vz[idx] = lv[2];
+          }
         }
       }
     }
