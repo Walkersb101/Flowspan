@@ -59,11 +59,7 @@ ChimeraPeer::ChimeraPeer(int rank, std::vector<ChimeraDomainSpec> all_specs,
     if (static_cast<int>(p) != rank_ && peer_exchanges_[p] == nullptr)
       throw std::invalid_argument("Every peer rank requires a valid Exchange");
   }
-  if (options_.max_iterations <= 0)
-    throw std::invalid_argument("Max iterations must be positive");
-  if (!std::isfinite(options_.relaxation) || options_.relaxation <= 0.0f ||
-      options_.relaxation > 1.0f)
-    throw std::invalid_argument("Relaxation must be in (0, 1]");
+  chimera_detail::validate_chimera_options(options_);
   sim_.transfer_mode = options_.transfer_mode;
   sim_.flip_ratio = options_.flip_ratio;
   build_static_overlap();
@@ -268,9 +264,13 @@ ChimeraPeerWindowStats ChimeraPeer::step_window(float window_dt) {
     exchange_fringes(latest_v, latest_p);
     const float omega = (iter == 0) ? 1.0f : options_.relaxation;
     float local_du = 0.0f, local_dp = 0.0f;
+    float local_wet_state_changed = 0.0f;
     for (std::size_t f = 0; f < my_fringes_.size(); ++f) {
-      if (std::isfinite(latest_v[f])) {
-        if (std::isfinite(fringe_end[f])) {
+      const bool latest_wet = std::isfinite(latest_v[f]);
+      const bool prev_wet = std::isfinite(fringe_end[f]);
+      if (latest_wet != prev_wet) local_wet_state_changed = 1.0f;
+      if (latest_wet) {
+        if (prev_wet) {
           local_du = std::max(local_du, std::abs(latest_v[f] - fringe_end[f]));
           fringe_end[f] += omega * (latest_v[f] - fringe_end[f]);
         } else {
@@ -286,17 +286,22 @@ ChimeraPeerWindowStats ChimeraPeer::step_window(float window_dt) {
     // All-to-all convergence max across all peer links so every rank agrees.
     float global_du = local_du;
     float global_dp = local_dp;
+    float global_wet_state_changed = local_wet_state_changed;
     for (const auto &link : links_) {
-      const auto peer_metrics = swap_floats(
-          *link.exchange, sim::sync::Stage::convergence, {local_du, local_dp},
-          chimera_detail::convergence_metric_count);
+      const auto peer_metrics =
+          swap_floats(*link.exchange, sim::sync::Stage::convergence,
+                      {local_du, local_dp, local_wet_state_changed},
+                      chimera_detail::convergence_metric_count);
       global_du = std::max(global_du, peer_metrics[0]);
       global_dp = std::max(global_dp, peer_metrics[1]);
+      global_wet_state_changed =
+          std::max(global_wet_state_changed, peer_metrics[2]);
     }
     stats.iterations = iter + 1;
     stats.max_fringe_velocity_change = global_du;
     stats.max_fringe_pressure_jump = global_dp;
-    if (iter > 0 && global_du <= options_.velocity_tolerance &&
+    if (iter > 0 && global_wet_state_changed == 0.0f &&
+        global_du <= options_.velocity_tolerance &&
         global_dp <= options_.pressure_tolerance) {
       stats.converged = true;
       break;

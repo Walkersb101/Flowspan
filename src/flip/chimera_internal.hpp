@@ -2,7 +2,9 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstddef>
+#include <stdexcept>
 #include <vector>
 
 #include "deposited_mass_projection.hpp"
@@ -23,8 +25,36 @@ inline constexpr float handoff_clamp_epsilon_cells = 1e-4f;
 // Packed world-space marker payload: {x, y, z, vx, vy, vz, c_u[0..2],
 // c_v[0..2], c_w[0..2]}.
 inline constexpr std::size_t marker_packet_floats = 15;
-// Convergence reduction payload: {max_velocity_change, max_pressure_jump}.
-inline constexpr std::size_t convergence_metric_count = 2;
+// Convergence reduction payload: {max_velocity_change, max_pressure_jump,
+// wet_state_changed}.
+inline constexpr std::size_t convergence_metric_count = 3;
+// Dyadic spatial and temporal refinement ratio between consecutive nested
+// Chimera levels.
+inline constexpr int refinement_step_ratio = 2;
+// Relative cell tolerance avoiding spurious extra-cell expansion when snapping
+// aligned refinement bounds to parent cell boundaries.
+inline constexpr double boundary_snap_epsilon = 1e-6;
+
+inline void validate_chimera_options(const ChimeraOptions &options) {
+  for (float g : options.world_gravity) {
+    if (!std::isfinite(g))
+      throw std::invalid_argument("World gravity must be finite");
+  }
+  if (!std::isfinite(options.flip_ratio) || options.flip_ratio < 0.0f ||
+      options.flip_ratio > 1.0f)
+    throw std::invalid_argument("FLIP ratio must be in [0, 1]");
+  if (options.max_iterations <= 0)
+    throw std::invalid_argument("Max iterations must be positive");
+  if (!std::isfinite(options.relaxation) || options.relaxation <= 0.0f ||
+      options.relaxation > 1.0f)
+    throw std::invalid_argument("Relaxation must be in (0, 1]");
+  if (!std::isfinite(options.velocity_tolerance) ||
+      options.velocity_tolerance < 0.0f)
+    throw std::invalid_argument("Velocity tolerance must be non-negative");
+  if (!std::isfinite(options.pressure_tolerance) ||
+      options.pressure_tolerance < 0.0f)
+    throw std::invalid_argument("Pressure tolerance must be non-negative");
+}
 
 inline std::array<float, 3> sample_staggered_local(
     const sim::StaggeredFaces &faces, std::array<float, 3> local) {
@@ -202,15 +232,20 @@ inline BoundaryCache build_boundary_cache(
                 receiver.transform.vector_to_world(local_normal);
             const auto donor_normal =
                 donor.transform.vector_to_local(world_normal);
+            const float rh = cells.spacing;
             const float dh = donor.lattice.spacing;
             std::array<float, 3> sample_pos{
                 donor_local[0] + half_cell * dh * donor_normal[0],
                 donor_local[1] + half_cell * dh * donor_normal[1],
                 donor_local[2] + half_cell * dh * donor_normal[2],
             };
-            if (!inside_box(donor, sample_pos)) sample_pos = donor_local;
-            cache.fringes.push_back(
-                {axis, i, j, k, donor_index, world_pos, sample_pos});
+            float pressure_distance_m = half_cell * (rh + dh);
+            if (!inside_box(donor, sample_pos)) {
+              sample_pos = donor_local;
+              pressure_distance_m = half_cell * rh;
+            }
+            cache.fringes.push_back({axis, i, j, k, donor_index, world_pos,
+                                     sample_pos, pressure_distance_m});
           } else {
             cache.solid_wall_indices[axis].push_back(field.index(i, j, k));
           }
@@ -269,15 +304,17 @@ inline void run_chimera_substep(
   }
 
   // 4. Prescribe interpolated normal velocities on open fringe faces where the
-  // donor has fluid (finite target). When the donor is air (NaN), leave the
-  // local deposited velocity intact so fluid can flow freely into the empty
-  // partner domain under the Dirichlet p = 0 BC.
+  // donor has fluid (finite target). Include local gravity * dt so the pressure
+  // projection's hydrostatic gradient balances gravity rather than
+  // double-stripping it on horizontal fringes. When the donor is air (NaN),
+  // leave the local deposited velocity intact so fluid can flow freely into the
+  // empty partner domain under the Dirichlet p = 0 BC.
   const auto &fringes = boundary.fringes;
   for (std::size_t f = 0; f < fringes.size(); ++f) {
     if (!std::isfinite(fringe_normal_velocity[f])) continue;
     const auto &face = fringes[f];
     face_field(grid.velocity, face.axis)(face.i, face.j, face.k) =
-        fringe_normal_velocity[f];
+        fringe_normal_velocity[f] + g_local[face.axis] * dt;
     face_field(grid.previous, face.axis)(face.i, face.j, face.k) =
         fringe_normal_velocity[f];
   }
@@ -291,12 +328,15 @@ inline void run_chimera_substep(
     dirichlet_scratch.reserve(fringes.size());
     for (std::size_t f = 0; f < fringes.size(); ++f) {
       const auto &face = fringes[f];
-      dirichlet_scratch.push_back(
-          {face.axis, face.i, face.j, face.k, fringe_pressure[f]});
+      dirichlet_scratch.push_back({face.axis, face.i, face.j, face.k,
+                                   fringe_pressure[f],
+                                   face.pressure_distance_m});
     }
     const double ref_mass = mean_wet_mass(grid);
-    project_deposited_mass(grid, dt, 0, nx, ref_mass, warm_start,
-                           dirichlet_scratch);
+    if (!project_deposited_mass(grid, dt, 0, nx, ref_mass, warm_start,
+                                dirichlet_scratch))
+      throw std::runtime_error(
+          "Chimera deposited-mass pressure projection did not converge");
   }
 
   // 6. Grid-to-particle transfer and RK4 advection.

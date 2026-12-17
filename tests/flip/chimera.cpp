@@ -3,7 +3,9 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <cmath>
+#include <limits>
 #include <numbers>
+#include <stdexcept>
 
 #include "invariants.hpp"
 
@@ -230,4 +232,186 @@ TEST_CASE("Static Chimera supports 3 domains in a half-pipe configuration",
   // ramp (2).
   CHECK(received_by_bottom > 0);
   CHECK(received_by_left_ramp > 0);
+}
+
+TEST_CASE("make_nested_chimera_specs builds 1x/2x/4x hierarchy and validates",
+          "[flip][chimera]") {
+  constexpr float base_h = 0.08f;
+  const sim::Lattice3D base(16, 16, 16, base_h, {0.0f, 0.0f, 0.0f});
+  const std::array<float, 3> world_min{0.40f, 0.40f, 0.40f};
+  const std::array<float, 3> world_max{0.88f, 0.88f, 0.88f};
+
+  const auto specs =
+      flip::make_nested_chimera_specs(base, world_min, world_max, 4, 2);
+  REQUIRE(specs.size() == 3);
+
+  // Level 0 (1x): base lattice.
+  CHECK(specs[0].lattice.spacing == Catch::Approx(base_h).margin(1e-7f));
+  CHECK(specs[0].substeps_per_window == 1);
+  CHECK(specs[0].lattice.nx == 16);
+  CHECK(specs[0].lattice.ny == 16);
+  CHECK(specs[0].lattice.nz == 16);
+
+  // Level 1 (2x): h/2, 2 substeps, padded by 2 parent (base_h) cells around 4x.
+  CHECK(specs[1].lattice.spacing == Catch::Approx(base_h * 0.5f).margin(1e-7f));
+  CHECK(specs[1].substeps_per_window == 2);
+  for (int axis = 0; axis < 3; ++axis) {
+    CHECK(specs[1].lattice.origin[axis] == Catch::Approx(0.24f).margin(1e-6f));
+  }
+  CHECK(specs[1].lattice.nx == 20);
+  CHECK(specs[1].lattice.ny == 20);
+  CHECK(specs[1].lattice.nz == 20);
+
+  // Level 2 (4x): h/4, 4 substeps, snapped to 2x parent cell boundaries.
+  CHECK(specs[2].lattice.spacing ==
+        Catch::Approx(base_h * 0.25f).margin(1e-7f));
+  CHECK(specs[2].substeps_per_window == 4);
+  for (int axis = 0; axis < 3; ++axis) {
+    CHECK(specs[2].lattice.origin[axis] == Catch::Approx(0.40f).margin(1e-6f));
+  }
+  CHECK(specs[2].lattice.nx == 24);
+  CHECK(specs[2].lattice.ny == 24);
+  CHECK(specs[2].lattice.nz == 24);
+
+  // Invalid refinement factors and buffer counts must throw.
+  CHECK_THROWS_AS(
+      flip::make_nested_chimera_specs(base, world_min, world_max, 1),
+      std::invalid_argument);
+  CHECK_THROWS_AS(
+      flip::make_nested_chimera_specs(base, world_min, world_max, 3),
+      std::invalid_argument);
+  CHECK_THROWS_AS(
+      flip::make_nested_chimera_specs(base, world_min, world_max, 4, -1),
+      std::invalid_argument);
+  CHECK_THROWS_AS(
+      flip::make_nested_chimera_specs(base, world_max, world_min, 2),
+      std::invalid_argument);
+}
+
+TEST_CASE("ChimeraSimulation validates ChimeraOptions fields",
+          "[flip][chimera]") {
+  const flip::ChimeraDomainSpec domain{
+      sim::Lattice3D(4, 4, 4, 0.05f),
+      sim::RigidTransform3D::identity(),
+      1,
+  };
+  {
+    flip::ChimeraOptions opts;
+    opts.pressure_tolerance = -1e-3f;
+    CHECK_THROWS_AS(flip::ChimeraSimulation({domain}, opts),
+                    std::invalid_argument);
+  }
+  {
+    flip::ChimeraOptions opts;
+    opts.velocity_tolerance = std::numeric_limits<float>::quiet_NaN();
+    CHECK_THROWS_AS(flip::ChimeraSimulation({domain}, opts),
+                    std::invalid_argument);
+  }
+  {
+    flip::ChimeraOptions opts;
+    opts.flip_ratio = 1.5f;
+    CHECK_THROWS_AS(flip::ChimeraSimulation({domain}, opts),
+                    std::invalid_argument);
+  }
+  {
+    flip::ChimeraOptions opts;
+    opts.world_gravity = {0.0f, std::numeric_limits<float>::infinity(), 0.0f};
+    CHECK_THROWS_AS(flip::ChimeraSimulation({domain}, opts),
+                    std::invalid_argument);
+  }
+}
+
+TEST_CASE("2:1 nested Chimera APIC keeps a hydrostatic pool calm across fringe",
+          "[flip][chimera][apic]") {
+  constexpr float h_coarse = 0.05f;
+  constexpr float h_fine = 0.025f;
+  // Horizontal 2:1 interface at y = 0.20 m: coarse below (1x), fine above (2x).
+  flip::ChimeraDomainSpec coarse{
+      sim::Lattice3D(8, 4, 8, h_coarse, {0.0f, 0.0f, 0.0f}),
+      sim::RigidTransform3D::identity(),
+      1,
+  };
+  flip::ChimeraDomainSpec fine{
+      sim::Lattice3D(16, 8, 16, h_fine, {0.0f, 0.20f, 0.0f}),
+      sim::RigidTransform3D::identity(),
+      2,
+  };
+  flip::ChimeraOptions options;
+  options.transfer_mode = flip::TransferMode::apic;
+  flip::ChimeraSimulation chimera(coarse, fine, options);
+
+  // Verify exact 2:1 center-to-sample distance on the horizontal fringe.
+  REQUIRE_FALSE(chimera.fringe_faces(0).empty());
+  REQUIRE_FALSE(chimera.fringe_faces(1).empty());
+  const float expected_2to1_distance = 0.5f * (h_coarse + h_fine);
+  for (const auto &face : chimera.fringe_faces(0)) {
+    CHECK(face.pressure_distance_m ==
+          Catch::Approx(expected_2to1_distance).margin(1e-6f));
+  }
+  for (const auto &face : chimera.fringe_faces(1)) {
+    CHECK(face.pressure_distance_m ==
+          Catch::Approx(expected_2to1_distance).margin(1e-6f));
+  }
+
+  // Uniform resting pool spanning y in [0.0, 0.30] across the 2:1 interface.
+  chimera.seed_local_block(0, {0.0f, 0.0f, 0.0f}, {0.40f, 0.20f, 0.40f},
+                           {16, 8, 16});
+  chimera.seed_local_block(1, {0.0f, 0.20f, 0.0f}, {0.40f, 0.10f, 0.40f},
+                           {32, 8, 32});
+  REQUIRE(chimera.domain(0).particles.size() > 0);
+  REQUIRE(chimera.domain(1).particles.size() > 0);
+
+  const std::size_t initial_total = chimera.total_particles();
+  for (int step = 0; step < 15; ++step) {
+    const auto stats = chimera.step_window(0.01f);
+    REQUIRE(chimera.total_particles() == initial_total);
+    CHECK(stats.max_abs_divergence[0] < 5e-3f);
+    CHECK(stats.max_abs_divergence[1] < 5e-3f);
+    CHECK(chimera.domain(0).diagnostics().max_speed < 0.25f);
+    CHECK(chimera.domain(1).diagnostics().max_speed < 0.25f);
+  }
+}
+
+TEST_CASE("2:1 nested Chimera APIC falling drop maintains energy and speed",
+          "[flip][chimera][apic]") {
+  flip::ChimeraDomainSpec coarse{
+      sim::Lattice3D(16, 8, 8, 0.05f, {0.0f, 0.0f, 0.0f}),
+      sim::RigidTransform3D::identity(),
+      1,
+  };
+  flip::ChimeraDomainSpec fine{
+      sim::Lattice3D(12, 16, 16, 0.025f, {0.45f, 0.30f, 0.0f}),
+      sim::RigidTransform3D::identity(),
+      2,
+  };
+  flip::ChimeraOptions options;
+  options.transfer_mode = flip::TransferMode::apic;
+  flip::ChimeraSimulation chimera(coarse, fine, options);
+
+  chimera.seed_local_block(1, {0.50f, 0.42f, 0.05f}, {0.20f, 0.22f, 0.30f},
+                           {8, 8, 8});
+  const std::size_t initial_total = chimera.total_particles();
+  REQUIRE(initial_total > 0);
+  const double initial_energy =
+      flip::test::specific_mechanical_energy(chimera.domain(0).particles,
+                                             coarse.transform) +
+      flip::test::specific_mechanical_energy(chimera.domain(1).particles,
+                                             fine.transform);
+
+  std::size_t transferred = 0;
+  for (int step = 0; step < 20; ++step) {
+    const auto stats = chimera.step_window(0.01f);
+    transferred += stats.markers_received[0];
+    REQUIRE(chimera.total_particles() == initial_total);
+    CHECK(stats.max_abs_divergence[0] < 5e-3f);
+    CHECK(stats.max_abs_divergence[1] < 1e-2f);
+    CHECK(chimera.domain(0).diagnostics().max_speed < 6.0f);
+    CHECK(chimera.domain(1).diagnostics().max_speed < 6.0f);
+    const double energy = flip::test::specific_mechanical_energy(
+                              chimera.domain(0).particles, coarse.transform) +
+                          flip::test::specific_mechanical_energy(
+                              chimera.domain(1).particles, fine.transform);
+    CHECK(energy <= initial_energy * 1.15);
+  }
+  CHECK(transferred > 0);
 }

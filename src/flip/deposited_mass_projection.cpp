@@ -82,6 +82,7 @@ bool project_deposited_mass(
   struct DirichletFace {
     bool active = false;
     double q_ext = 0.0;
+    double distance_m = 0.0;
   };
   std::vector<std::array<DirichletFace, 6>> dirichlet;
   bool has_dirichlet_bc = false;
@@ -111,7 +112,12 @@ bool project_deposited_mass(
         continue;
       const int cell_idx = index[(ck * ny + cj) * nx + ci];
       if (cell_idx < 0) continue;
-      dirichlet[cell_idx][face] = {true, double(bc.pressure) * q_scale};
+      const double distance =
+          (bc.distance_m > 0.0f && std::isfinite(bc.distance_m))
+              ? double(bc.distance_m)
+              : h;
+      dirichlet[cell_idx][face] = {true, double(bc.pressure) * q_scale,
+                                   distance};
       has_dirichlet_bc = true;
     }
   }
@@ -136,8 +142,13 @@ bool project_deposited_mass(
     for (int face = 0; face < 6; ++face) {
       if (!interior[face]) {
         if (!dirichlet.empty() && dirichlet[cell_idx][face].active) {
+          // Scale by h / distance_m so both the pressure stencil and velocity
+          // gradient update use the exact center-to-sample distance.
+          const double distance_scale =
+              h / dirichlet[cell_idx][face].distance_m;
           coefficients[face] =
-              1.0 / std::max(double(face_weights[face]), reference_mass);
+              distance_scale /
+              std::max(double(face_weights[face]), reference_mass);
           rhs_value += coefficients[face] * dirichlet[cell_idx][face].q_ext;
         }
         equation.neighbor[face] = sentinel;

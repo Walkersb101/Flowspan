@@ -23,14 +23,7 @@ ChimeraSimulation::ChimeraSimulation(std::vector<ChimeraDomainSpec> specs,
     domains_.back()->transfer_mode = options_.transfer_mode;
     domains_.back()->flip_ratio = options_.flip_ratio;
   }
-  if (options_.max_iterations <= 0)
-    throw std::invalid_argument("Max iterations must be positive");
-  if (!std::isfinite(options_.relaxation) || options_.relaxation <= 0.0f ||
-      options_.relaxation > 1.0f)
-    throw std::invalid_argument("Relaxation must be in (0, 1]");
-  if (!std::isfinite(options_.velocity_tolerance) ||
-      options_.velocity_tolerance < 0.0f)
-    throw std::invalid_argument("Velocity tolerance must be non-negative");
+  chimera_detail::validate_chimera_options(options_);
   build_static_overlap();
 }
 
@@ -297,6 +290,7 @@ ChimeraWindowStats ChimeraSimulation::step_window(float window_dt) {
   std::vector<BoundaryPressureBC> dirichlet_scratch;
   for (int iter = 0; iter < options_.max_iterations; ++iter) {
     float max_change = 0.0f;
+    bool wet_state_changed = false;
     stats.max_fringe_pressure_jump = 0.0f;
     for (std::size_t d = 0; d < count; ++d) {
       restore_snapshot(static_cast<int>(d), start[d]);
@@ -335,8 +329,11 @@ ChimeraWindowStats ChimeraSimulation::step_window(float window_dt) {
       const auto latest_v = sample_fringe_v(static_cast<int>(d), false);
       const auto latest_p = sample_fringe_p(static_cast<int>(d), false);
       for (std::size_t f = 0; f < latest_v.size(); ++f) {
-        if (std::isfinite(latest_v[f])) {
-          if (std::isfinite(fringe_end[d][f])) {
+        const bool latest_wet = std::isfinite(latest_v[f]);
+        const bool prev_wet = std::isfinite(fringe_end[d][f]);
+        if (latest_wet != prev_wet) wet_state_changed = true;
+        if (latest_wet) {
+          if (prev_wet) {
             max_change =
                 std::max(max_change, std::abs(latest_v[f] - fringe_end[d][f]));
             fringe_end[d][f] += omega * (latest_v[f] - fringe_end[d][f]);
@@ -355,7 +352,8 @@ ChimeraWindowStats ChimeraSimulation::step_window(float window_dt) {
 
     stats.iterations = iter + 1;
     stats.max_fringe_velocity_change = max_change;
-    if (iter > 0 && max_change <= options_.velocity_tolerance &&
+    if (iter > 0 && !wet_state_changed &&
+        max_change <= options_.velocity_tolerance &&
         stats.max_fringe_pressure_jump <= options_.pressure_tolerance) {
       stats.converged = true;
       break;
@@ -367,6 +365,97 @@ ChimeraWindowStats ChimeraSimulation::step_window(float window_dt) {
   for (std::size_t d = 0; d < count; ++d)
     stats.max_abs_divergence[d] = domains_[d]->diagnostics().max_abs_divergence;
   return stats;
+}
+
+std::vector<ChimeraDomainSpec> make_nested_chimera_specs(
+    sim::Lattice3D base_lattice, std::array<float, 3> world_min,
+    std::array<float, 3> world_max, int refinement_factor, int buffer_cells) {
+  if (refinement_factor < chimera_detail::refinement_step_ratio ||
+      (refinement_factor & (refinement_factor - 1)) != 0)
+    throw std::invalid_argument(
+        "Refinement factor must be a power of two >= 2");
+  if (buffer_cells < 0)
+    throw std::invalid_argument("Buffer cells must be non-negative");
+
+  const std::array<int, 3> base_dims{base_lattice.nx, base_lattice.ny,
+                                     base_lattice.nz};
+  const double base_h = double(base_lattice.spacing);
+  std::array<double, 3> clamped_min{};
+  std::array<double, 3> clamped_max{};
+  for (int axis = 0; axis < 3; ++axis) {
+    if (!std::isfinite(world_min[axis]) || !std::isfinite(world_max[axis]) ||
+        !(world_min[axis] < world_max[axis]))
+      throw std::invalid_argument(
+          "Nested refinement bounds must be finite with world_min < world_max");
+    const double base_min = double(base_lattice.origin[axis]);
+    const double base_max = base_min + double(base_dims[axis]) * base_h;
+    clamped_min[axis] = std::max(double(world_min[axis]), base_min);
+    clamped_max[axis] = std::min(double(world_max[axis]), base_max);
+    if (!(clamped_min[axis] < clamped_max[axis]))
+      throw std::invalid_argument(
+          "Nested refinement region must overlap base_lattice");
+  }
+
+  int num_levels = 0;
+  for (int f = refinement_factor; f > 1; f >>= 1) ++num_levels;
+
+  // Build refined levels from finest (num_levels) down to 1 so each
+  // intermediate level encloses its child plus `buffer_cells` parent cells,
+  // snapped to its parent's cell boundaries.
+  std::vector<ChimeraDomainSpec> fine_levels_desc;
+  fine_levels_desc.reserve(static_cast<std::size_t>(num_levels));
+
+  std::array<double, 3> child_min = clamped_min;
+  std::array<double, 3> child_max = clamped_max;
+  for (int level = num_levels; level >= 1; --level) {
+    const int parent_scale = 1 << (level - 1);
+    const int level_scale = 1 << level;
+    const double parent_h = base_h / double(parent_scale);
+    const double level_h = base_h / double(level_scale);
+    const int pad = (level < num_levels) ? buffer_cells : 0;
+
+    std::array<int, 3> level_dims{};
+    std::array<float, 3> level_origin{};
+    std::array<double, 3> level_min{};
+    std::array<double, 3> level_max{};
+    for (int axis = 0; axis < 3; ++axis) {
+      const int parent_cells = base_dims[axis] * parent_scale;
+      const double base_origin = double(base_lattice.origin[axis]);
+      const double rel_min = (child_min[axis] - base_origin) / parent_h;
+      const double rel_max = (child_max[axis] - base_origin) / parent_h;
+      int p_min = static_cast<int>(std::floor(
+                      rel_min + chimera_detail::boundary_snap_epsilon)) -
+                  pad;
+      int p_max = static_cast<int>(std::ceil(
+                      rel_max - chimera_detail::boundary_snap_epsilon)) +
+                  pad;
+      p_min = std::clamp(p_min, 0, parent_cells - 1);
+      p_max = std::clamp(p_max, p_min + 1, parent_cells);
+
+      level_min[axis] = base_origin + double(p_min) * parent_h;
+      level_max[axis] = base_origin + double(p_max) * parent_h;
+      level_origin[axis] = static_cast<float>(level_min[axis]);
+      level_dims[axis] =
+          chimera_detail::refinement_step_ratio * (p_max - p_min);
+    }
+
+    fine_levels_desc.push_back(ChimeraDomainSpec{
+        sim::Lattice3D(level_dims[0], level_dims[1], level_dims[2],
+                       static_cast<float>(level_h), level_origin),
+        sim::RigidTransform3D::identity(),
+        level_scale,
+    });
+    child_min = level_min;
+    child_max = level_max;
+  }
+
+  std::vector<ChimeraDomainSpec> specs;
+  specs.reserve(static_cast<std::size_t>(num_levels + 1));
+  specs.push_back(
+      ChimeraDomainSpec{base_lattice, sim::RigidTransform3D::identity(), 1});
+  for (auto it = fine_levels_desc.rbegin(); it != fine_levels_desc.rend(); ++it)
+    specs.push_back(*it);
+  return specs;
 }
 
 }  // namespace flip

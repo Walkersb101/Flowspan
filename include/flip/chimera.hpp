@@ -35,6 +35,7 @@ struct ChimeraFringeFace {
   int donor_domain = -1;
   std::array<float, 3> world_position{0, 0, 0};
   std::array<float, 3> partner_local_position{0, 0, 0};
+  float pressure_distance_m = 0.0f;
 };
 
 struct ChimeraWindowStats {
@@ -115,5 +116,15 @@ class ChimeraSimulation {
   std::vector<std::size_t> handoff_markers(
       const std::vector<Particles> &exited_to_partner);
 };
+
+// Builds a static hierarchy of 2:1 nested Chimera domains from `base_lattice`
+// (level 0, spacing h, 1 substep) down to the refined region
+// [world_min, world_max] at spacing h / refinement_factor. `refinement_factor`
+// must be a power of two >= 2; intermediate 2:1 levels are padded by
+// `buffer_cells` parent cells and snapped to parent cell boundaries.
+std::vector<ChimeraDomainSpec> make_nested_chimera_specs(
+    sim::Lattice3D base_lattice, std::array<float, 3> world_min,
+    std::array<float, 3> world_max, int refinement_factor,
+    int buffer_cells = 2);
 
 }  // namespace flip

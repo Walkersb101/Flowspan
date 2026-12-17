@@ -11,12 +11,15 @@ inline constexpr int projection_max_iterations = 2048;
 inline constexpr double ghost_fluid_theta_min = 0.1;
 
 // Optional Dirichlet kinematic pressure (m^2/s^2) on an outer boundary face.
+// `distance_m` is the physical distance (m) from the adjacent receiver cell
+// center to the boundary pressure sample point; 0.0f defaults to cell spacing.
 struct BoundaryPressureBC {
   int axis = 0;  // 0 = u, 1 = v, 2 = w
   int i = 0;
   int j = 0;
   int k = 0;
   float pressure = 0.0f;
+  float distance_m = 0.0f;
 };
 
 // Prescribed normal velocities at the two x boundaries are read from u.
