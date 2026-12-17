@@ -198,21 +198,41 @@ std::unique_ptr<coupling::WindWaterfallSimulation> make_wind_water_scene() {
   const sim::ParticleSink sink{{0.35f, 0.0f, 0.0f}, {0.15f, 0.30f, 0.30f}};
   coupling::WindWaterOptions opts;
   opts.lbm_substeps = 4;
-  opts.wind_accel_ms2 = {5.0, 0.0, 0.0};
-  opts.drag_coefficient = 0.9f;
+  opts.wind_accel_ms2 = {6.0, 0.0, 0.0};
+  opts.drag_coefficient = 1.8f;
+  opts.air_kinematic_viscosity_m2_s = 0.0005;
   opts.funnel_left_height_m = funnel_left_height_m;
-  return std::make_unique<coupling::WindWaterfallSimulation>(
+  auto sim = std::make_unique<coupling::WindWaterfallSimulation>(
       main_cube, outlet_pipe, source, sink, 0.008f, opts);
+  for (std::size_t d = 0; d < sim->chimera().domain_count(); ++d) {
+    auto &dom = sim->chimera().domain(static_cast<int>(d));
+    dom.transfer_mode = flip::TransferMode::apic;
+    dom.vorticity_confinement = 5.0f;
+  }
+  return sim;
 }
 
 }  // namespace
 
 int main(int argc, char **argv) {
-  const bool smoke = argc == 2 && std::strcmp(argv[1], "--smoke") == 0;
-  int scene_mode = (argc == 2 && std::strcmp(argv[1], "--chimera") == 0) ? 1
-                   : (argc == 2 && std::strcmp(argv[1], "--lbm") == 0)   ? 3
-                   : (argc == 2 && std::strcmp(argv[1], "--wind") == 0)  ? 4
-                                                                         : 0;
+  bool smoke = false;
+  int scene_mode = 0;
+  int capture_steps = 0;
+  const char *capture_path = nullptr;
+  for (int i = 1; i < argc; ++i) {
+    if (std::strcmp(argv[i], "--smoke") == 0)
+      smoke = true;
+    else if (std::strcmp(argv[i], "--chimera") == 0)
+      scene_mode = 1;
+    else if (std::strcmp(argv[i], "--lbm") == 0)
+      scene_mode = 3;
+    else if (std::strcmp(argv[i], "--wind") == 0)
+      scene_mode = 4;
+    else if (std::strcmp(argv[i], "--capture") == 0 && i + 2 < argc) {
+      capture_steps = std::atoi(argv[++i]);
+      capture_path = argv[++i];
+    }
+  }
   auto chimera_mode = [&] { return scene_mode == 1 || scene_mode == 2; };
   auto lbm_mode = [&] { return scene_mode == 3; };
   auto wind_mode = [&] { return scene_mode == 4; };
@@ -226,6 +246,10 @@ int main(int argc, char **argv) {
   auto chimera = chimera_mode() ? make_chimera_scene(scene_mode == 2) : nullptr;
   auto lbm_solver = lbm_mode() ? make_lbm_wind_tunnel() : nullptr;
   auto wind_water = wind_mode() ? make_wind_water_scene() : nullptr;
+  if (wind_mode()) {
+    simulation.transfer_mode = flip::TransferMode::apic;
+    simulation.vorticity_confinement = 5.0f;
+  }
   flip::ChimeraWindowStats chimera_stats;
   auto draft = simulation.scenario();
   bool preview = false;
@@ -247,7 +271,7 @@ int main(int argc, char **argv) {
              : wind_mode()  ? 0.008f
                             : 1.0f / 120.0f;
   double accumulator = 0.0, simulation_time = 0.0, step_ms = 0.0;
-  bool paused = !smoke, show_grid = true;
+  bool paused = !smoke && !capture_path, show_grid = true;
   bool show_demo = false;
   float particle_radius = chimera_mode() ? 0.01f : 0.004f;
   int threads = omp_get_max_threads();
@@ -370,11 +394,33 @@ int main(int argc, char **argv) {
                          ImGuiSliderFlags_AlwaysClamp);
       bool use_apic = simulation.transfer_mode == flip::TransferMode::apic;
       if (ImGui::Checkbox("APIC transfer", &use_apic)) {
-        simulation.transfer_mode =
+        const auto mode =
             use_apic ? flip::TransferMode::apic : flip::TransferMode::flip;
+        simulation.transfer_mode = mode;
+        if (chimera) {
+          for (std::size_t d = 0; d < chimera->domain_count(); ++d)
+            chimera->domain(static_cast<int>(d)).transfer_mode = mode;
+        }
+        if (wind_water) {
+          for (std::size_t d = 0; d < wind_water->chimera().domain_count(); ++d)
+            wind_water->chimera().domain(static_cast<int>(d)).transfer_mode =
+                mode;
+        }
       }
-      ImGui::SliderFloat("Vorticity", &simulation.vorticity_confinement, 0.0f,
-                         10.0f, "%.1f");
+      if (ImGui::SliderFloat("Vorticity", &simulation.vorticity_confinement,
+                             0.0f, 10.0f, "%.1f")) {
+        if (chimera) {
+          for (std::size_t d = 0; d < chimera->domain_count(); ++d)
+            chimera->domain(static_cast<int>(d)).vorticity_confinement =
+                simulation.vorticity_confinement;
+        }
+        if (wind_water) {
+          for (std::size_t d = 0; d < wind_water->chimera().domain_count(); ++d)
+            wind_water->chimera()
+                .domain(static_cast<int>(d))
+                .vorticity_confinement = simulation.vorticity_confinement;
+        }
+      }
       ImGui::Checkbox("Floor grid", &show_grid);
       ImGui::SliderFloat("Particle size", &particle_radius, 0.001f, 0.012f,
                          "%.3f");
@@ -475,7 +521,8 @@ int main(int argc, char **argv) {
         camera.target.y + distance * std::sin(pitch),
         camera.target.z + distance * std::cos(pitch) * std::cos(yaw)};
 
-    if (!paused) accumulator += std::min(GetFrameTime(), 0.1f);
+    if (!paused)
+      accumulator += capture_path ? dt : std::min(GetFrameTime(), 0.1f);
     if (single_step) accumulator = dt;
     int substeps = 0;
     const int max_substeps = chimera_mode() || wind_mode() ? 1
@@ -487,9 +534,14 @@ int main(int argc, char **argv) {
         chimera_stats = chimera->step_window(dt);
       else if (lbm_mode())
         lbm_solver->step({0.8, 0.0, 0.0});
-      else if (wind_mode())
+      else if (wind_mode()) {
+        // Gentle 3D gust perturbation in y/z to seed Kelvin-Helmholtz eddies.
+        wind_water->options().wind_accel_ms2[1] =
+            1.5 * std::sin(simulation_time * 5.0);
+        wind_water->options().wind_accel_ms2[2] =
+            2.5 * std::cos(simulation_time * 3.7);
         wind_water->step();
-      else
+      } else
         simulation.step(dt);
       step_ms = (GetTime() - start) * 1000;
       simulation_time += dt;
@@ -585,6 +637,10 @@ int main(int argc, char **argv) {
       if (!draw_data || draw_data->TotalVtxCount == 0 || simulation_time <= 0)
         result = 1;
       TakeScreenshot("viewer-smoke.png");
+      break;
+    }
+    if (capture_path && ++frames >= capture_steps) {
+      TakeScreenshot(capture_path);
       break;
     }
   }

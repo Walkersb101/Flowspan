@@ -7,6 +7,7 @@
 
 #include "deposited_mass_projection.hpp"
 #include "flip/chimera.hpp"
+#include "flip/vorticity.hpp"
 #include "sim/sampling.hpp"
 
 namespace flip::chimera_detail {
@@ -255,6 +256,10 @@ inline void run_chimera_substep(
     for (std::size_t idx = 0; idx < vel.values.size(); ++idx)
       if (wt.values[idx] > 0.0f) vel.values[idx] += g_dt;
   }
+
+  // 2b. Optional vorticity confinement on interior fluid cells.
+  if (sim.vorticity_confinement > 0.0f)
+    apply_vorticity_confinement(grid, dt, sim.vorticity_confinement);
 
   // 3. Zero only precomputed solid-wall boundary faces.
   for (int axis = 0; axis < 3; ++axis) {

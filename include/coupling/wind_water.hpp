@@ -89,6 +89,7 @@ class WindWaterfallSimulation {
   void step();
 
   const flip::ChimeraSimulation &chimera() const { return chimera_; }
+  flip::ChimeraSimulation &chimera() { return chimera_; }
   const lbm::LbmSolver &air() const { return air_; }
   const sim::ParticleSource &source() const { return source_; }
   const sim::ParticleSink &sink() const { return sink_; }
