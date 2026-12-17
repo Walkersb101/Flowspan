@@ -21,5 +21,9 @@ if(FLIP_BUILD_MPI)
                  COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 2
                          $<TARGET_FILE:flip_mpi_chimera> 25 0.01)
         set_tests_properties(mpi_chimera_ramp PROPERTIES TIMEOUT 30)
+        add_test(NAME mpi_chimera_half_pipe
+                 COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 3
+                         $<TARGET_FILE:flip_mpi_chimera> 100 0.01)
+        set_tests_properties(mpi_chimera_half_pipe PROPERTIES TIMEOUT 60)
     endif()
 endif()

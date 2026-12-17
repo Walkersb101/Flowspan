@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <limits>
 #include <stdexcept>
 
 #include "../chimera_internal.hpp"
@@ -24,22 +25,40 @@ std::vector<float> swap_floats(sim::sync::Exchange &exchange,
   return result;
 }
 
+std::vector<ChimeraDomainSpec> make_two_rank_specs(
+    int rank, const ChimeraDomainSpec &local_spec,
+    const ChimeraDomainSpec &partner_spec) {
+  if (rank == 0) return {local_spec, partner_spec};
+  return {partner_spec, local_spec};
+}
+
+std::vector<sim::sync::Exchange *> make_two_rank_exchanges(
+    int rank, sim::sync::Exchange &exchange) {
+  if (rank == 0) return {nullptr, &exchange};
+  return {&exchange, nullptr};
+}
+
 }  // namespace
 
-ChimeraPeer::ChimeraPeer(int rank, ChimeraDomainSpec local_spec,
-                         ChimeraDomainSpec partner_spec,
-                         sim::sync::Exchange &exchange, ChimeraOptions options)
+ChimeraPeer::ChimeraPeer(int rank, std::vector<ChimeraDomainSpec> all_specs,
+                         std::vector<sim::sync::Exchange *> peer_exchanges,
+                         ChimeraOptions options)
     : rank_(rank),
-      local_spec_(local_spec),
-      partner_spec_(partner_spec),
-      exchange_(exchange),
+      all_specs_(std::move(all_specs)),
+      peer_exchanges_(std::move(peer_exchanges)),
       options_(options),
-      sim_(local_spec.lattice) {
-  if (rank_ != 0 && rank_ != 1)
-    throw std::invalid_argument("ChimeraPeer rank must be 0 or 1");
-  if (local_spec_.substeps_per_window <= 0 ||
-      partner_spec_.substeps_per_window <= 0)
-    throw std::invalid_argument("Substeps per window must be positive");
+      sim_(all_specs_.at(rank).lattice) {
+  if (rank_ < 0 || rank_ >= static_cast<int>(all_specs_.size()))
+    throw std::invalid_argument("ChimeraPeer rank out of range");
+  if (peer_exchanges_.size() != all_specs_.size())
+    throw std::invalid_argument(
+        "peer_exchanges size must match all_specs size");
+  for (std::size_t p = 0; p < all_specs_.size(); ++p) {
+    if (all_specs_[p].substeps_per_window <= 0)
+      throw std::invalid_argument("Substeps per window must be positive");
+    if (static_cast<int>(p) != rank_ && peer_exchanges_[p] == nullptr)
+      throw std::invalid_argument("Every peer rank requires a valid Exchange");
+  }
   if (options_.max_iterations <= 0)
     throw std::invalid_argument("Max iterations must be positive");
   if (!std::isfinite(options_.relaxation) || options_.relaxation <= 0.0f ||
@@ -49,28 +68,52 @@ ChimeraPeer::ChimeraPeer(int rank, ChimeraDomainSpec local_spec,
   build_static_overlap();
 }
 
-bool ChimeraPeer::owns_world_point(std::array<float, 3> world_pos) const {
-  const auto in_local = chimera_detail::inside_box(
-      local_spec_, local_spec_.transform.point_to_local(world_pos));
-  if (!in_local) return false;
-  if (rank_ == 0) return true;
-  return !chimera_detail::inside_box(
-      partner_spec_, partner_spec_.transform.point_to_local(world_pos));
+ChimeraPeer::ChimeraPeer(int rank, ChimeraDomainSpec local_spec,
+                         ChimeraDomainSpec partner_spec,
+                         sim::sync::Exchange &exchange, ChimeraOptions options)
+    : ChimeraPeer(rank, make_two_rank_specs(rank, local_spec, partner_spec),
+                  make_two_rank_exchanges(rank, exchange), options) {}
+
+int ChimeraPeer::owner_of_world_point(std::array<float, 3> world_pos) const {
+  for (std::size_t d = 0; d < all_specs_.size(); ++d) {
+    if (chimera_detail::inside_box(
+            all_specs_[d], all_specs_[d].transform.point_to_local(world_pos))) {
+      return static_cast<int>(d);
+    }
+  }
+  return -1;
 }
 
 void ChimeraPeer::build_static_overlap() {
-  auto mine = chimera_detail::build_boundary_cache(local_spec_, partner_spec_);
+  auto mine = chimera_detail::build_boundary_cache(all_specs_, rank_);
   my_fringes_ = std::move(mine.fringes);
   solid_wall_indices_ = std::move(mine.solid_wall_indices);
-  partner_fringes_ =
-      chimera_detail::build_boundary_cache(partner_spec_, local_spec_).fringes;
+
+  links_.clear();
+  for (int p = 0; p < static_cast<int>(all_specs_.size()); ++p) {
+    if (p == rank_) continue;
+    PeerLink link;
+    link.peer_rank = p;
+    link.exchange = peer_exchanges_[p];
+    for (std::size_t f = 0; f < my_fringes_.size(); ++f) {
+      if (my_fringes_[f].donor_domain == p)
+        link.recv_fringe_indices.push_back(f);
+    }
+    const auto peer_cache = chimera_detail::build_boundary_cache(all_specs_, p);
+    for (const auto &face : peer_cache.fringes) {
+      if (face.donor_domain == rank_) link.send_fringes.push_back(face);
+    }
+    links_.push_back(std::move(link));
+  }
 }
 
 bool ChimeraPeer::add_world_particle(std::array<float, 3> world_position,
                                      std::array<float, 3> world_velocity) {
-  if (!owns_world_point(world_position)) return false;
-  const auto local_pos = local_spec_.transform.point_to_local(world_position);
-  const auto local_vel = local_spec_.transform.vector_to_local(world_velocity);
+  if (owner_of_world_point(world_position) != rank_) return false;
+  const auto local_pos =
+      all_specs_[rank_].transform.point_to_local(world_position);
+  const auto local_vel =
+      all_specs_[rank_].transform.vector_to_local(world_velocity);
   chimera_detail::append_particle(sim_.particles, local_pos, local_vel);
   return true;
 }
@@ -80,8 +123,7 @@ void ChimeraPeer::seed_block_from_rank(int source_rank,
                                        std::array<float, 3> local_size,
                                        std::array<int, 3> samples,
                                        std::array<float, 3> world_velocity) {
-  const auto &source_spec =
-      (source_rank == rank_) ? local_spec_ : partner_spec_;
+  const auto &source_spec = all_specs_.at(source_rank);
   for (int k = 0; k < samples[2]; ++k) {
     for (int j = 0; j < samples[1]; ++j) {
       for (int i = 0; i < samples[0]; ++i) {
@@ -117,24 +159,43 @@ void ChimeraPeer::restore_snapshot(const Snapshot &snapshot) {
   sim_.grid.cell_types = snapshot.cell_types;
 }
 
-std::vector<float> ChimeraPeer::sample_partner_fringe_velocities() const {
-  std::vector<float> result(partner_fringes_.size(), 0.0f);
-  for (std::size_t f = 0; f < partner_fringes_.size(); ++f) {
-    const auto &face = partner_fringes_[f];
+std::vector<float> ChimeraPeer::sample_send_velocities(
+    const PeerLink &link) const {
+  const auto &lat = all_specs_[rank_].lattice;
+  const auto &peer_spec = all_specs_[link.peer_rank];
+  std::vector<float> result(link.send_fringes.size(),
+                            std::numeric_limits<float>::quiet_NaN());
+  for (std::size_t f = 0; f < link.send_fringes.size(); ++f) {
+    const auto &face = link.send_fringes[f];
+    const int ci = std::clamp(
+        static_cast<int>((face.partner_local_position[0] - lat.origin[0]) /
+                         lat.spacing),
+        0, lat.nx - 1);
+    const int cj = std::clamp(
+        static_cast<int>((face.partner_local_position[1] - lat.origin[1]) /
+                         lat.spacing),
+        0, lat.ny - 1);
+    const int ck = std::clamp(
+        static_cast<int>((face.partner_local_position[2] - lat.origin[2]) /
+                         lat.spacing),
+        0, lat.nz - 1);
+    if (sim_.grid.cell_types[lat.index(ci, cj, ck)] != CellType::fluid)
+      continue;
     const auto local_v = chimera_detail::sample_staggered_local(
         sim_.grid.velocity, face.partner_local_position);
-    const auto world_v = local_spec_.transform.vector_to_world(local_v);
-    const auto partner_v = partner_spec_.transform.vector_to_local(world_v);
-    result[f] = partner_v[face.axis];
+    const auto world_v = all_specs_[rank_].transform.vector_to_world(local_v);
+    const auto peer_v = peer_spec.transform.vector_to_local(world_v);
+    result[f] = peer_v[face.axis];
   }
   return result;
 }
 
-std::vector<float> ChimeraPeer::sample_partner_fringe_pressures() const {
-  std::vector<float> result(partner_fringes_.size(), 0.0f);
-  for (std::size_t f = 0; f < partner_fringes_.size(); ++f) {
+std::vector<float> ChimeraPeer::sample_send_pressures(
+    const PeerLink &link) const {
+  std::vector<float> result(link.send_fringes.size(), 0.0f);
+  for (std::size_t f = 0; f < link.send_fringes.size(); ++f) {
     result[f] = chimera_detail::sample_cell_centered_local(
-        sim_.grid.pressure, partner_fringes_[f].partner_local_position);
+        sim_.grid.pressure, link.send_fringes[f].partner_local_position);
   }
   return result;
 }
@@ -144,18 +205,35 @@ ChimeraPeerWindowStats ChimeraPeer::step_window(float window_dt) {
     throw std::invalid_argument("Window timestep must be positive");
 
   const Snapshot start = capture_snapshot();
-  auto fringe_start =
-      swap_floats(exchange_, sim::sync::Stage::velocity,
-                  sample_partner_fringe_velocities(), my_fringes_.size());
-  auto pressure_start =
-      swap_floats(exchange_, sim::sync::Stage::pressure,
-                  sample_partner_fringe_pressures(), my_fringes_.size());
+
+  const auto exchange_fringes = [&](std::vector<float> &vel_out,
+                                    std::vector<float> &pres_out) {
+    vel_out.assign(my_fringes_.size(), std::numeric_limits<float>::quiet_NaN());
+    pres_out.assign(my_fringes_.size(), 0.0f);
+    for (const auto &link : links_) {
+      if (link.recv_fringe_indices.empty() && link.send_fringes.empty())
+        continue;
+      const auto in_v = swap_floats(*link.exchange, sim::sync::Stage::velocity,
+                                    sample_send_velocities(link),
+                                    link.recv_fringe_indices.size());
+      const auto in_p = swap_floats(*link.exchange, sim::sync::Stage::pressure,
+                                    sample_send_pressures(link),
+                                    link.recv_fringe_indices.size());
+      for (std::size_t i = 0; i < link.recv_fringe_indices.size(); ++i) {
+        vel_out[link.recv_fringe_indices[i]] = in_v[i];
+        pres_out[link.recv_fringe_indices[i]] = in_p[i];
+      }
+    }
+  };
+
+  std::vector<float> fringe_start, pressure_start;
+  exchange_fringes(fringe_start, pressure_start);
   auto fringe_end = fringe_start;
   auto pressure_end = pressure_start;
 
   ChimeraPeerWindowStats stats;
   Particles exited_to_partner;
-  const int substeps = local_spec_.substeps_per_window;
+  const int substeps = all_specs_[rank_].substeps_per_window;
   const float dt = window_dt / float(substeps);
   std::vector<float> substep_v(my_fringes_.size(), 0.0f);
   std::vector<float> substep_p(my_fringes_.size(), 0.0f);
@@ -163,119 +241,153 @@ ChimeraPeerWindowStats ChimeraPeer::step_window(float window_dt) {
   const chimera_detail::BoundaryCache boundary{my_fringes_,
                                                solid_wall_indices_};
 
-  const std::array<ChimeraDomainSpec, 2> pair_specs{local_spec_, partner_spec_};
   for (int iter = 0; iter < options_.max_iterations; ++iter) {
     restore_snapshot(start);
     exited_to_partner = Particles{};
     for (int s = 0; s < substeps; ++s) {
       const float alpha = float(s + 1) / float(substeps);
       for (std::size_t f = 0; f < my_fringes_.size(); ++f) {
-        substep_v[f] =
-            fringe_start[f] + alpha * (fringe_end[f] - fringe_start[f]);
+        if (std::isfinite(fringe_start[f]) && std::isfinite(fringe_end[f])) {
+          substep_v[f] =
+              fringe_start[f] + alpha * (fringe_end[f] - fringe_start[f]);
+        } else if (std::isfinite(fringe_end[f])) {
+          substep_v[f] = fringe_end[f];
+        } else {
+          substep_v[f] = std::numeric_limits<float>::quiet_NaN();
+        }
         substep_p[f] =
             pressure_start[f] + alpha * (pressure_end[f] - pressure_start[f]);
       }
       chimera_detail::run_chimera_substep(
-          sim_, pair_specs, 0, options_, boundary, dt, iter > 0 || s > 0,
+          sim_, all_specs_, rank_, options_, boundary, dt, iter > 0 || s > 0,
           substep_v, substep_p, exited_to_partner, dirichlet_scratch);
     }
 
-    const auto latest_v =
-        swap_floats(exchange_, sim::sync::Stage::velocity,
-                    sample_partner_fringe_velocities(), my_fringes_.size());
-    const auto latest_p =
-        swap_floats(exchange_, sim::sync::Stage::pressure,
-                    sample_partner_fringe_pressures(), my_fringes_.size());
+    std::vector<float> latest_v, latest_p;
+    exchange_fringes(latest_v, latest_p);
     const float omega = (iter == 0) ? 1.0f : options_.relaxation;
     float local_du = 0.0f, local_dp = 0.0f;
     for (std::size_t f = 0; f < my_fringes_.size(); ++f) {
-      local_du = std::max(local_du, std::abs(latest_v[f] - fringe_end[f]));
-      fringe_end[f] += omega * (latest_v[f] - fringe_end[f]);
+      if (std::isfinite(latest_v[f])) {
+        if (std::isfinite(fringe_end[f])) {
+          local_du = std::max(local_du, std::abs(latest_v[f] - fringe_end[f]));
+          fringe_end[f] += omega * (latest_v[f] - fringe_end[f]);
+        } else {
+          fringe_end[f] = latest_v[f];
+        }
+      } else {
+        fringe_end[f] = std::numeric_limits<float>::quiet_NaN();
+      }
       local_dp = std::max(local_dp, std::abs(latest_p[f] - pressure_end[f]));
       pressure_end[f] += omega * (latest_p[f] - pressure_end[f]);
     }
 
-    const auto peer_metrics = swap_floats(
-        exchange_, sim::sync::Stage::convergence, {local_du, local_dp},
-        chimera_detail::convergence_metric_count);
+    // All-to-all convergence max across all peer links so every rank agrees.
+    float global_du = local_du;
+    float global_dp = local_dp;
+    for (const auto &link : links_) {
+      const auto peer_metrics = swap_floats(
+          *link.exchange, sim::sync::Stage::convergence, {local_du, local_dp},
+          chimera_detail::convergence_metric_count);
+      global_du = std::max(global_du, peer_metrics[0]);
+      global_dp = std::max(global_dp, peer_metrics[1]);
+    }
     stats.iterations = iter + 1;
-    stats.max_fringe_velocity_change = std::max(local_du, peer_metrics[0]);
-    stats.max_fringe_pressure_jump = std::max(local_dp, peer_metrics[1]);
-    if (iter > 0 &&
-        stats.max_fringe_velocity_change <= options_.velocity_tolerance &&
-        stats.max_fringe_pressure_jump <= options_.pressure_tolerance) {
+    stats.max_fringe_velocity_change = global_du;
+    stats.max_fringe_pressure_jump = global_dp;
+    if (iter > 0 && global_du <= options_.velocity_tolerance &&
+        global_dp <= options_.pressure_tolerance) {
       stats.converged = true;
       break;
     }
   }
 
-  std::vector<float> outgoing_markers;
-  const auto pack_world = [&](std::array<float, 3> local_pos,
-                              std::array<float, 3> local_vel) {
-    const auto wp = local_spec_.transform.point_to_world(local_pos);
-    const auto wv = local_spec_.transform.vector_to_world(local_vel);
-    outgoing_markers.insert(outgoing_markers.end(),
-                            {wp[0], wp[1], wp[2], wv[0], wv[1], wv[2]});
+  // Partition outgoing markers by destination rank.
+  std::vector<std::vector<float>> outgoing_by_rank(all_specs_.size());
+  const auto pack_to = [&](int dst_rank, std::array<float, 3> world_pos,
+                           std::array<float, 3> world_vel) {
+    auto &buf = outgoing_by_rank[dst_rank];
+    buf.insert(buf.end(), {world_pos[0], world_pos[1], world_pos[2],
+                           world_vel[0], world_vel[1], world_vel[2]});
   };
+
+  const auto &lat = all_specs_[rank_].lattice;
+  const float eps = chimera_detail::handoff_clamp_epsilon_cells * lat.spacing;
   for (std::size_t p = 0; p < exited_to_partner.size(); ++p) {
-    pack_world({exited_to_partner.x[p], exited_to_partner.y[p],
-                exited_to_partner.z[p]},
-               {exited_to_partner.vx[p], exited_to_partner.vy[p],
-                exited_to_partner.vz[p]});
+    std::array<float, 3> lp{exited_to_partner.x[p], exited_to_partner.y[p],
+                            exited_to_partner.z[p]};
+    const std::array<float, 3> lv{exited_to_partner.vx[p],
+                                  exited_to_partner.vy[p],
+                                  exited_to_partner.vz[p]};
+    const auto wp = all_specs_[rank_].transform.point_to_world(lp);
+    const auto wv = all_specs_[rank_].transform.vector_to_world(lv);
+    const int dst = owner_of_world_point(wp);
+    if (dst >= 0 && dst != rank_) {
+      pack_to(dst, wp, wv);
+    } else {
+      lp[0] = std::clamp(lp[0], lat.origin[0] + eps,
+                         lat.origin[0] + lat.nx * lat.spacing - eps);
+      lp[1] = std::clamp(lp[1], lat.origin[1] + eps,
+                         lat.origin[1] + lat.ny * lat.spacing - eps);
+      lp[2] = std::clamp(lp[2], lat.origin[2] + eps,
+                         lat.origin[2] + lat.nz * lat.spacing - eps);
+      chimera_detail::append_particle(sim_.particles, lp, lv);
+    }
   }
+
   Particles kept;
   for (std::size_t p = 0; p < sim_.particles.size(); ++p) {
     const std::array<float, 3> lp{sim_.particles.x[p], sim_.particles.y[p],
                                   sim_.particles.z[p]};
     const std::array<float, 3> lv{sim_.particles.vx[p], sim_.particles.vy[p],
                                   sim_.particles.vz[p]};
-    const auto wp = local_spec_.transform.point_to_world(lp);
-    if (!owns_world_point(wp) &&
-        chimera_detail::inside_box(
-            partner_spec_, partner_spec_.transform.point_to_local(wp))) {
-      pack_world(lp, lv);
+    const auto wp = all_specs_[rank_].transform.point_to_world(lp);
+    const int dst = owner_of_world_point(wp);
+    if (dst >= 0 && dst != rank_) {
+      pack_to(dst, wp, all_specs_[rank_].transform.vector_to_world(lv));
       continue;
     }
     chimera_detail::append_particle(kept, lp, lv);
   }
   sim_.particles = std::move(kept);
-  stats.markers_sent =
-      outgoing_markers.size() / chimera_detail::marker_packet_floats;
 
-  std::vector<std::byte> raw_in;
-  exchange_.swap(sim::sync::Stage::migration,
-                 std::as_bytes(std::span<const float>(outgoing_markers)),
-                 raw_in);
   const std::size_t marker_bytes =
       chimera_detail::marker_packet_floats * sizeof(float);
-  if (raw_in.size() % marker_bytes != 0)
-    throw std::runtime_error("Malformed Chimera marker migration payload");
-  const std::size_t received = raw_in.size() / marker_bytes;
-  std::vector<float> incoming_markers(received *
-                                      chimera_detail::marker_packet_floats);
-  if (!incoming_markers.empty())
-    std::memcpy(incoming_markers.data(), raw_in.data(), raw_in.size());
-  const auto &lat = local_spec_.lattice;
-  const float eps = chimera_detail::handoff_clamp_epsilon_cells * lat.spacing;
-  for (std::size_t m = 0; m < received; ++m) {
-    const std::size_t base = m * chimera_detail::marker_packet_floats;
-    const std::array<float, 3> wp{incoming_markers[base + 0],
-                                  incoming_markers[base + 1],
-                                  incoming_markers[base + 2]};
-    const std::array<float, 3> wv{incoming_markers[base + 3],
-                                  incoming_markers[base + 4],
-                                  incoming_markers[base + 5]};
-    auto lp = local_spec_.transform.point_to_local(wp);
-    lp[0] = std::clamp(lp[0], lat.origin[0] + eps,
-                       lat.origin[0] + lat.nx * lat.spacing - eps);
-    lp[1] = std::clamp(lp[1], lat.origin[1] + eps,
-                       lat.origin[1] + lat.ny * lat.spacing - eps);
-    lp[2] = std::clamp(lp[2], lat.origin[2] + eps,
-                       lat.origin[2] + lat.nz * lat.spacing - eps);
-    const auto lv = local_spec_.transform.vector_to_local(wv);
-    chimera_detail::append_particle(sim_.particles, lp, lv);
+
+  for (const auto &link : links_) {
+    const auto &out = outgoing_by_rank[link.peer_rank];
+    stats.markers_sent += out.size() / chimera_detail::marker_packet_floats;
+    std::vector<std::byte> raw_in;
+    link.exchange->swap(sim::sync::Stage::migration,
+                        std::as_bytes(std::span<const float>(out)), raw_in);
+    if (raw_in.size() % marker_bytes != 0)
+      throw std::runtime_error("Malformed Chimera marker migration payload");
+    const std::size_t received = raw_in.size() / marker_bytes;
+    stats.markers_received += received;
+    std::vector<float> incoming_markers(received *
+                                        chimera_detail::marker_packet_floats);
+    if (!incoming_markers.empty())
+      std::memcpy(incoming_markers.data(), raw_in.data(), raw_in.size());
+    for (std::size_t m = 0; m < received; ++m) {
+      const std::size_t base = m * chimera_detail::marker_packet_floats;
+      const std::array<float, 3> wp{incoming_markers[base + 0],
+                                    incoming_markers[base + 1],
+                                    incoming_markers[base + 2]};
+      const std::array<float, 3> wv{incoming_markers[base + 3],
+                                    incoming_markers[base + 4],
+                                    incoming_markers[base + 5]};
+      auto lp = all_specs_[rank_].transform.point_to_local(wp);
+      lp[0] = std::clamp(lp[0], lat.origin[0] + eps,
+                         lat.origin[0] + lat.nx * lat.spacing - eps);
+      lp[1] = std::clamp(lp[1], lat.origin[1] + eps,
+                         lat.origin[1] + lat.ny * lat.spacing - eps);
+      lp[2] = std::clamp(lp[2], lat.origin[2] + eps,
+                         lat.origin[2] + lat.nz * lat.spacing - eps);
+      const auto lv = all_specs_[rank_].transform.vector_to_local(wv);
+      chimera_detail::append_particle(sim_.particles, lp, lv);
+    }
   }
-  stats.markers_received = received;
+
   stats.max_abs_divergence = sim_.diagnostics().max_abs_divergence;
   return stats;
 }
