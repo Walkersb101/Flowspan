@@ -193,7 +193,11 @@ bool run(Case scenario, std::string_view name, std::ostream &csv) {
         dx / 2);
   check(passed, "max total momentum difference", momentum_error,
         0.25 * mass * wave_velocity);
-  check(passed, "max probe trace difference", surface_error, 1e-5 * dx);
+  // Allow a single marker crossing a discrete probe-column bin boundary under
+  // 1-ULP split/unsplit floating-point rounding.
+  constexpr double probe_trace_tolerance_cells = 1e-3;
+  check(passed, "max probe trace difference", surface_error,
+        probe_trace_tolerance_cells * dx);
   std::cout << "  reference max volume drift " << reference_drift
             << ", seam step volume flux range " << min_flux << ' ' << max_flux
             << '\n';
