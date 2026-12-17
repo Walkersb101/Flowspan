@@ -86,8 +86,15 @@ class WindWaterfallSimulation {
                           flip::ChimeraDomainSpec outlet_pipe,
                           sim::ParticleSource source, sim::ParticleSink sink,
                           float flip_dt, WindWaterOptions options = {});
+  WindWaterfallSimulation(std::vector<flip::ChimeraDomainSpec> water_domains,
+                          sim::ParticleSource source, sim::ParticleSink sink,
+                          float flip_dt, WindWaterOptions options = {});
 
   void step();
+
+  int outlet_domain_index() const {
+    return static_cast<int>(chimera_.domain_count()) - 1;
+  }
 
   const flip::ChimeraSimulation &chimera() const { return chimera_; }
   flip::ChimeraSimulation &chimera() { return chimera_; }

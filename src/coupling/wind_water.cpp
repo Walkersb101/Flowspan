@@ -222,15 +222,22 @@ WindWaterfallSimulation::WindWaterfallSimulation(
     sim::Lattice3D main_cube, flip::ChimeraDomainSpec outlet_pipe,
     sim::ParticleSource source, sim::ParticleSink sink, float flip_dt,
     WindWaterOptions options)
-    : main_lattice_(main_cube),
+    : WindWaterfallSimulation(
+          std::vector<flip::ChimeraDomainSpec>{
+              {main_cube, sim::RigidTransform3D::identity(), 1}, outlet_pipe},
+          source, sink, flip_dt, options) {}
+
+WindWaterfallSimulation::WindWaterfallSimulation(
+    std::vector<flip::ChimeraDomainSpec> water_domains,
+    sim::ParticleSource source, sim::ParticleSink sink, float flip_dt,
+    WindWaterOptions options)
+    : main_lattice_(water_domains.at(0).lattice),
       flip_dt_(flip_dt),
       options_(options),
       source_(source),
       sink_(sink),
-      chimera_(flip::ChimeraDomainSpec{main_cube,
-                                       sim::RigidTransform3D::identity(), 1},
-               outlet_pipe),
-      air_(main_cube, make_air_units(main_cube, flip_dt_, options_)) {
+      chimera_(std::move(water_domains)),
+      air_(main_lattice_, make_air_units(main_lattice_, flip_dt_, options_)) {
   const int nx = main_lattice_.nx, ny = main_lattice_.ny, nz = main_lattice_.nz;
   for (int k = 0; k < nz; ++k) {
     for (int j = 0; j < ny; ++j) {
@@ -382,19 +389,20 @@ void WindWaterfallSimulation::step() {
     }
   }
 
-  // 5. Drain markers reaching the sink at the end of the outlet pipe (Domain
-  // 1).
-  total_drained_ += sim::drain_particles(chimera_.domain(1).particles, sink_);
+  // 5. Drain markers reaching the sink at the end of the outlet pipe.
+  total_drained_ += sim::drain_particles(
+      chimera_.domain(outlet_domain_index()).particles, sink_);
 }
 
 WindWaterDiagnostics WindWaterfallSimulation::diagnostics() const {
   WindWaterDiagnostics out;
-  const auto w0 = chimera_.domain(0).diagnostics();
-  const auto w1 = chimera_.domain(1).diagnostics();
+  for (std::size_t d = 0; d < chimera_.domain_count(); ++d) {
+    const auto wd = chimera_.domain(static_cast<int>(d)).diagnostics();
+    out.max_water_speed_ms = std::max(out.max_water_speed_ms, wd.max_speed);
+    out.max_water_divergence =
+        std::max(out.max_water_divergence, wd.max_abs_divergence);
+  }
   const auto a = air_.diagnostics();
-  out.max_water_speed_ms = std::max(w0.max_speed, w1.max_speed);
-  out.max_water_divergence =
-      std::max(w0.max_abs_divergence, w1.max_abs_divergence);
   out.max_air_speed_ms = a.max_speed_ms;
   out.max_air_mach = a.max_speed_lb * std::sqrt(lbm::inv_cs_squared);
   out.water_particles = chimera_.total_particles();

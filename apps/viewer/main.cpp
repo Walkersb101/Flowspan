@@ -194,12 +194,16 @@ std::unique_ptr<coupling::WindWaterfallSimulation> make_wind_water_scene() {
   constexpr float outlet_pipe_tilt_rad = -std::numbers::pi_v<float> / 12.0f;
   constexpr float funnel_left_height_m = 0.28f;
   const sim::Lattice3D main_cube(32, 32, 20, h);  // 1.0 x 1.0 x 0.625 m
-  const flip::ChimeraDomainSpec outlet_pipe{
+  // Adaptive 2:1 nested FLIP/APIC splash patch around the waterfall impact &
+  // funnel bottom, paired with the tilted Chimera outlet pipe.
+  auto water_domains = flip::make_nested_chimera_specs(
+      main_cube, {0.25f, 0.06f, 0.12f}, {0.90f, 0.45f, 0.50f}, 2, 1);
+  water_domains.push_back(flip::ChimeraDomainSpec{
       sim::Lattice3D(16, 10, 10, h),
       sim::RigidTransform3D::rotation_z(outlet_pipe_tilt_rad,
                                         {0.95f, 0.02f, 0.15625f}),
       1,
-  };
+  });
   const sim::ParticleSource source{
       {0.18f, 0.86f, 0.18f},
       {0.12f, 0.08f, 0.26f},
@@ -215,7 +219,7 @@ std::unique_ptr<coupling::WindWaterfallSimulation> make_wind_water_scene() {
   opts.air_kinematic_viscosity_m2_s = 0.0015;
   opts.funnel_left_height_m = funnel_left_height_m;
   auto sim = std::make_unique<coupling::WindWaterfallSimulation>(
-      main_cube, outlet_pipe, source, sink, 0.006f, opts);
+      std::move(water_domains), source, sink, 0.006f, opts);
   for (std::size_t d = 0; d < sim->chimera().domain_count(); ++d) {
     auto &dom = sim->chimera().domain(static_cast<int>(d));
     dom.transfer_mode = flip::TransferMode::apic;
@@ -617,14 +621,28 @@ int main(int argc, char **argv) {
         DrawLine3D({0.0f, funnel_h, 0.0f}, {0.0f, funnel_h, lz}, funnel_color);
         DrawLine3D({lx, 0.0f, 0.0f}, {lx, 0.0f, lz}, funnel_color);
       }
-      draw_transformed_box(wind_water->chimera().spec(1).lattice,
-                           wind_water->chimera().spec(1).transform, ORANGE);
-      draw_transformed_particles(wind_water->chimera().domain(0).particles,
-                                 wind_water->chimera().spec(0).transform,
-                                 particle_radius, {75, 190, 245, 255});
-      draw_transformed_particles(wind_water->chimera().domain(1).particles,
-                                 wind_water->chimera().spec(1).transform,
-                                 particle_radius, {95, 230, 145, 255});
+      const int outlet_idx = wind_water->outlet_domain_index();
+      for (int d = 1; d < outlet_idx; ++d) {
+        draw_transformed_box(wind_water->chimera().spec(d).lattice,
+                             wind_water->chimera().spec(d).transform,
+                             Color{0, 225, 255, 255});
+      }
+      draw_transformed_box(wind_water->chimera().spec(outlet_idx).lattice,
+                           wind_water->chimera().spec(outlet_idx).transform,
+                           ORANGE);
+      constexpr std::array<Color, 3> wind_pt_colors{
+          Color{75, 190, 245, 255},
+          Color{120, 245, 255, 255},
+          Color{95, 230, 145, 255},
+      };
+      for (std::size_t d = 0; d < wind_water->chimera().domain_count(); ++d) {
+        const int idx = static_cast<int>(d);
+        const Color col =
+            idx == outlet_idx ? wind_pt_colors[2] : wind_pt_colors[d % 2];
+        draw_transformed_particles(wind_water->chimera().domain(idx).particles,
+                                   wind_water->chimera().spec(idx).transform,
+                                   particle_radius, col);
+      }
       const auto &src = wind_water->source();
       DrawCubeWires({src.origin[0] + src.size[0] * 0.5f,
                      src.origin[1] + src.size[1] * 0.5f,
@@ -632,7 +650,8 @@ int main(int argc, char **argv) {
                     src.size[0], src.size[1], src.size[2], GREEN);
       const auto &snk = wind_water->sink();
       draw_transformed_box(snk.origin, snk.size,
-                           wind_water->chimera().spec(1).transform, RED);
+                           wind_water->chimera().spec(outlet_idx).transform,
+                           RED);
     } else {
       DrawCubeWires({0.5f, 0.5f, 0.5f}, 1, 1, 1, {100, 115, 135, 255});
       draw_particles(simulation.particles, particle_radius);
