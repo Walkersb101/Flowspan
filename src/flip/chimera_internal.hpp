@@ -239,10 +239,13 @@ inline void run_chimera_substep(
       vel.values[idx] = 0.0f;
   }
 
-  // 4. Prescribe interpolated normal velocities on open fringe faces (and
-  // mirror into `previous` so FLIP only applies the projection delta).
+  // 4. Prescribe interpolated normal velocities on open fringe faces where the
+  // donor has fluid (finite target). When the donor is air (NaN), leave the
+  // local deposited velocity intact so fluid can flow freely into the empty
+  // partner domain under the Dirichlet p = 0 BC.
   const auto &fringes = boundary.fringes;
   for (std::size_t f = 0; f < fringes.size(); ++f) {
+    if (!std::isfinite(fringe_normal_velocity[f])) continue;
     const auto &face = fringes[f];
     face_field(grid.velocity, face.axis)(face.i, face.j, face.k) =
         fringe_normal_velocity[f];

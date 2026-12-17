@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <stdexcept>
 
 #include "chimera_internal.hpp"
@@ -214,12 +215,32 @@ ChimeraWindowStats ChimeraSimulation::step_window(float window_dt) {
   for (std::size_t d = 0; d < count; ++d)
     start.push_back(capture_snapshot(static_cast<int>(d)));
 
+  const auto donor_is_wet = [&](int donor, std::array<float, 3> local_pos,
+                                bool from_start) {
+    const auto &lat = specs_[donor].lattice;
+    const int i = std::clamp(
+        static_cast<int>((local_pos[0] - lat.origin[0]) / lat.spacing), 0,
+        lat.nx - 1);
+    const int j = std::clamp(
+        static_cast<int>((local_pos[1] - lat.origin[1]) / lat.spacing), 0,
+        lat.ny - 1);
+    const int k = std::clamp(
+        static_cast<int>((local_pos[2] - lat.origin[2]) / lat.spacing), 0,
+        lat.nz - 1);
+    const auto &types =
+        from_start ? start[donor].cell_types : domains_[donor]->grid.cell_types;
+    return types[lat.index(i, j, k)] == CellType::fluid;
+  };
+
   const auto sample_fringe_v = [&](int receiver, bool from_start) {
     const auto &fringes = fringe_faces_[receiver];
-    std::vector<float> result(fringes.size(), 0.0f);
+    std::vector<float> result(fringes.size(),
+                              std::numeric_limits<float>::quiet_NaN());
     for (std::size_t f = 0; f < fringes.size(); ++f) {
       const auto &face = fringes[f];
       const int donor = face.donor_domain;
+      if (!donor_is_wet(donor, face.partner_local_position, from_start))
+        continue;
       const auto &donor_vel =
           from_start ? start[donor].velocity : domains_[donor]->grid.velocity;
       const auto donor_local_v = chimera_detail::sample_staggered_local(
@@ -274,8 +295,15 @@ ChimeraWindowStats ChimeraSimulation::step_window(float window_dt) {
       for (int s = 0; s < substeps; ++s) {
         const float alpha = float(s + 1) / float(substeps);
         for (std::size_t f = 0; f < substep_v.size(); ++f) {
-          substep_v[f] = fringe_start[d][f] +
-                         alpha * (fringe_end[d][f] - fringe_start[d][f]);
+          if (std::isfinite(fringe_start[d][f]) &&
+              std::isfinite(fringe_end[d][f])) {
+            substep_v[f] = fringe_start[d][f] +
+                           alpha * (fringe_end[d][f] - fringe_start[d][f]);
+          } else if (std::isfinite(fringe_end[d][f])) {
+            substep_v[f] = fringe_end[d][f];
+          } else {
+            substep_v[f] = std::numeric_limits<float>::quiet_NaN();
+          }
           substep_p[f] = pressure_start[d][f] +
                          alpha * (pressure_end[d][f] - pressure_start[d][f]);
         }
@@ -292,9 +320,17 @@ ChimeraWindowStats ChimeraSimulation::step_window(float window_dt) {
       const auto latest_v = sample_fringe_v(static_cast<int>(d), false);
       const auto latest_p = sample_fringe_p(static_cast<int>(d), false);
       for (std::size_t f = 0; f < latest_v.size(); ++f) {
-        max_change =
-            std::max(max_change, std::abs(latest_v[f] - fringe_end[d][f]));
-        fringe_end[d][f] += omega * (latest_v[f] - fringe_end[d][f]);
+        if (std::isfinite(latest_v[f])) {
+          if (std::isfinite(fringe_end[d][f])) {
+            max_change =
+                std::max(max_change, std::abs(latest_v[f] - fringe_end[d][f]));
+            fringe_end[d][f] += omega * (latest_v[f] - fringe_end[d][f]);
+          } else {
+            fringe_end[d][f] = latest_v[f];
+          }
+        } else {
+          fringe_end[d][f] = std::numeric_limits<float>::quiet_NaN();
+        }
         stats.max_fringe_pressure_jump =
             std::max(stats.max_fringe_pressure_jump,
                      std::abs(latest_p[f] - pressure_end[d][f]));
