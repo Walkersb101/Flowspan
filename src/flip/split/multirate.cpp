@@ -114,6 +114,7 @@ void copy_prepared_grid(MacGrid &dst, const MacGrid &src) {
   dst.weight.v.values = src.weight.v.values;
   dst.weight.w.values = src.weight.w.values;
   dst.cell_types = src.cell_types;
+  dst.phi.values = src.phi.values;
 }
 }  // namespace
 
@@ -309,7 +310,9 @@ MultirateWindowResult MultirateSimulation::advance(double duration_seconds,
         for (int side = 0; side < 2; ++side)
           advected_x[side].assign(trial[side]->particles().x.begin(),
                                   trial[side]->particles().x.end());
-      for (auto &local : trial) local->simulation.collide_with_box();
+      for (auto &local : trial)
+        local->simulation.collide_with_box({0.0f, 0.0f, 0.0f},
+                                           {1.0f, 1.0f, 1.0f});
       if (any_crossing) {
         auto migration =
             migrate_timed_markers({trial[0]->particles(), trial[0]->ids(),

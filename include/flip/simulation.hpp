@@ -108,6 +108,8 @@ class Simulation {
   std::vector<float> blended_faces;
   void apply_gravity(float dt);
   void collide_with_box();
+  void collide_with_box(std::array<float, 3> box_min,
+                        std::array<float, 3> box_max);
 };
 
 }  // namespace flip

@@ -75,9 +75,14 @@ Simulation::Simulation(int resolution) : grid(resolution) { reset(); }
 void Simulation::reset() { reset(initial); }
 
 void Simulation::reset(const Scenario &scenario) {
+  const std::array<int, 3> counts{grid.cells.nx, grid.cells.ny, grid.cells.nz};
   for (int axis = 0; axis < 3; ++axis) {
     const float origin = scenario.origin[axis], length = scenario.size[axis];
-    if (!(origin >= 0 && length > 0 && origin + length <= 1) ||
+    const float domain_min = grid.cells.origin[axis];
+    const float domain_max =
+        domain_min + float(counts[axis]) * grid.cells.spacing;
+    if (!(origin >= domain_min && length > 0 &&
+          origin + length <= domain_max) ||
         !std::isfinite(scenario.velocity[axis]) || scenario.samples[axis] < 1 ||
         scenario.samples[axis] > Scenario::max_samples)
       throw std::invalid_argument("Invalid particle block");
@@ -213,18 +218,23 @@ void Simulation::advect_particles(float dt) {
 }
 
 void Simulation::collide_with_box() {
+  const auto &cells = grid.cells;
+  collide_with_box(cells.origin,
+                   {cells.origin[0] + float(cells.nx) * cells.spacing,
+                    cells.origin[1] + float(cells.ny) * cells.spacing,
+                    cells.origin[2] + float(cells.nz) * cells.spacing});
+}
+
+void Simulation::collide_with_box(std::array<float, 3> box_min,
+                                  std::array<float, 3> box_max) {
   constexpr float wall_margin = 0.01f;
   constexpr float bounce = 0.35f;
-  const auto &cells = grid.cells;
-  const float low_x = cells.origin[0] + wall_margin;
-  const float high_x =
-      cells.origin[0] + float(cells.nx) * cells.spacing - wall_margin;
-  const float low_y = cells.origin[1] + wall_margin;
-  const float high_y =
-      cells.origin[1] + float(cells.ny) * cells.spacing - wall_margin;
-  const float low_z = cells.origin[2] + wall_margin;
-  const float high_z =
-      cells.origin[2] + float(cells.nz) * cells.spacing - wall_margin;
+  const float low_x = box_min[0] + wall_margin;
+  const float high_x = box_max[0] - wall_margin;
+  const float low_y = box_min[1] + wall_margin;
+  const float high_y = box_max[1] - wall_margin;
+  const float low_z = box_min[2] + wall_margin;
+  const float high_z = box_max[2] - wall_margin;
   const auto collide = [](float &position, float &velocity, float low,
                           float high) {
     if (position < low) {

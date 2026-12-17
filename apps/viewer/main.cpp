@@ -368,6 +368,13 @@ int main(int argc, char **argv) {
         accumulator = 0;
       ImGui::SliderFloat("FLIP ratio", &simulation.flip_ratio, 0, 1, "%.2f",
                          ImGuiSliderFlags_AlwaysClamp);
+      bool use_apic = simulation.transfer_mode == flip::TransferMode::apic;
+      if (ImGui::Checkbox("APIC transfer", &use_apic)) {
+        simulation.transfer_mode =
+            use_apic ? flip::TransferMode::apic : flip::TransferMode::flip;
+      }
+      ImGui::SliderFloat("Vorticity", &simulation.vorticity_confinement, 0.0f,
+                         10.0f, "%.1f");
       ImGui::Checkbox("Floor grid", &show_grid);
       ImGui::SliderFloat("Particle size", &particle_radius, 0.001f, 0.012f,
                          "%.3f");

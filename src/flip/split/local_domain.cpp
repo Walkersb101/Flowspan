@@ -65,7 +65,7 @@ void LocalDomain::step(float dt, Exchange &transport) {
     simulation.advect_particles(dt);
     const auto momentum =
         advection_momentum(owned, particle_ids, is_left, exchange);
-    simulation.collide_with_box();
+    simulation.collide_with_box({0.0f, 0.0f, 0.0f}, {1.0f, 1.0f, 1.0f});
     auto [next, next_ids] =
         migrate_markers(owned, particle_ids, is_left, exchange);
 

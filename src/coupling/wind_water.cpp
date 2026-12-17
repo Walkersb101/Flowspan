@@ -178,9 +178,10 @@ void WindWaterSimulation::apply_air_drag_to_water() {
     const float rel_speed =
         std::sqrt(rel_x * rel_x + rel_y * rel_y + rel_z * rel_z);
     const float factor = options_.drag_coefficient * rel_speed * flip_dt_;
-    p.vx[idx] += factor * rel_x;
-    p.vy[idx] += factor * rel_y;
-    p.vz[idx] += factor * rel_z;
+    const float alpha = factor / (1.0f + factor);
+    p.vx[idx] += alpha * rel_x;
+    p.vy[idx] += alpha * rel_y;
+    p.vz[idx] += alpha * rel_z;
   }
 }
 
@@ -206,7 +207,7 @@ WindWaterDiagnostics WindWaterSimulation::diagnostics() const {
   out.max_water_speed_ms = w_diag.max_speed;
   out.max_water_divergence = w_diag.max_abs_divergence;
   out.max_air_speed_ms = a_diag.max_speed_ms;
-  out.max_air_mach = a_diag.max_speed_lb * std::sqrt(3.0);
+  out.max_air_mach = a_diag.max_speed_lb * std::sqrt(lbm::inv_cs_squared);
   out.water_particles = water_.particles.size();
   out.air_cells = a_diag.fluid_cells;
   if (!water_.particles.vx.empty()) {
@@ -291,9 +292,10 @@ void WindWaterfallSimulation::apply_air_drag_to_cube() {
     const float rel_speed =
         std::sqrt(rel_x * rel_x + rel_y * rel_y + rel_z * rel_z);
     const float factor = options_.drag_coefficient * rel_speed * flip_dt_;
-    p.vx[idx] += factor * rel_x;
-    p.vy[idx] += factor * rel_y;
-    p.vz[idx] += factor * rel_z;
+    const float alpha = factor / (1.0f + factor);
+    p.vx[idx] += alpha * rel_x;
+    p.vy[idx] += alpha * rel_y;
+    p.vz[idx] += alpha * rel_z;
   }
 }
 
@@ -316,15 +318,18 @@ void WindWaterfallSimulation::step() {
   // outlet x=Lx) so water slides briskly into the Chimera outlet pipe.
   if (options_.funnel_left_height_m > 0.0f) {
     const float lx = main_lattice_.nx * main_lattice_.spacing;
+    const float ox = main_lattice_.origin[0];
+    const float oy = main_lattice_.origin[1];
     const float h_left = options_.funnel_left_height_m;
     const float inv_len = 1.0f / std::sqrt(lx * lx + h_left * h_left);
-    // Outward unit normal pointing into the fluid above y = h_left * (1 - x/lx)
+    // Outward unit normal pointing into the fluid above y = oy + h_left * (1 -
+    // (x - ox)/lx)
     const float nx_f = h_left * inv_len;
     const float ny_f = lx * inv_len;
     auto &p = chimera_.domain(0).particles;
     for (std::size_t idx = 0; idx < p.size(); ++idx) {
-      const float x_clamped = std::clamp(p.x[idx], 0.0f, lx);
-      const float y_floor = h_left * (1.0f - x_clamped / lx);
+      const float x_local = std::clamp(p.x[idx] - ox, 0.0f, lx);
+      const float y_floor = oy + h_left * (1.0f - x_local / lx);
       if (p.y[idx] < y_floor) {
         p.y[idx] = y_floor;
         const float vn = p.vx[idx] * nx_f + p.vy[idx] * ny_f;
@@ -350,7 +355,7 @@ WindWaterDiagnostics WindWaterfallSimulation::diagnostics() const {
   out.max_water_divergence =
       std::max(w0.max_abs_divergence, w1.max_abs_divergence);
   out.max_air_speed_ms = a.max_speed_ms;
-  out.max_air_mach = a.max_speed_lb * std::sqrt(3.0);
+  out.max_air_mach = a.max_speed_lb * std::sqrt(lbm::inv_cs_squared);
   out.water_particles = chimera_.total_particles();
   out.air_cells = a.fluid_cells;
   const auto &vx0 = chimera_.domain(0).particles.vx;

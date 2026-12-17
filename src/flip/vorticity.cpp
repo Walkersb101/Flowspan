@@ -79,6 +79,15 @@ void apply_vorticity_confinement(MacGrid &grid, float dt, float strength) {
       for (int i = 1; i < nx - 1; ++i) {
         const std::size_t idx = cells.index(i, j, k);
         if (grid.cell_types[idx] != CellType::fluid) continue;
+        // Skip free-surface cells with air neighbors so zero air velocities
+        // do not create spurious vorticity sheets along the free surface.
+        if (grid.cell_types[idx - 1] != CellType::fluid ||
+            grid.cell_types[idx + 1] != CellType::fluid ||
+            grid.cell_types[idx - stride_y] != CellType::fluid ||
+            grid.cell_types[idx + stride_y] != CellType::fluid ||
+            grid.cell_types[idx - stride_z] != CellType::fluid ||
+            grid.cell_types[idx + stride_z] != CellType::fluid)
+          continue;
 
         const float dw_dy = (wc[idx + stride_y] - wc[idx - stride_y]) * inv_2h;
         const float dv_dz = (vc[idx + stride_z] - vc[idx - stride_z]) * inv_2h;
@@ -111,6 +120,15 @@ void apply_vorticity_confinement(MacGrid &grid, float dt, float strength) {
       for (int i = 1; i < nx - 1; ++i) {
         const std::size_t idx = cells.index(i, j, k);
         if (grid.cell_types[idx] != CellType::fluid) continue;
+        // Skip free-surface cells with air neighbors so zero air velocities
+        // do not create spurious vorticity sheets along the free surface.
+        if (grid.cell_types[idx - 1] != CellType::fluid ||
+            grid.cell_types[idx + 1] != CellType::fluid ||
+            grid.cell_types[idx - stride_y] != CellType::fluid ||
+            grid.cell_types[idx + stride_y] != CellType::fluid ||
+            grid.cell_types[idx - stride_z] != CellType::fluid ||
+            grid.cell_types[idx + stride_z] != CellType::fluid)
+          continue;
 
         const float eta_x = (omega_mag[idx + 1] - omega_mag[idx - 1]) * inv_2h;
         const float eta_y =

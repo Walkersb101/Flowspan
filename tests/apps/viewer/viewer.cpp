@@ -215,8 +215,9 @@ bool SliderFloat(const char *label, float *value, float, float, const char *,
                  ImGuiSliderFlags) {
   const std::string_view name = label;
   check(name == "Time step (s)" || name == "Particle size" ||
-            name == "FLIP ratio",
+            name == "FLIP ratio" || name == "Vorticity",
         "unexpected float slider");
+  if (name == "Vorticity") return false;
   const auto &next = name == "Time step (s)"   ? input().dt
                      : name == "Particle size" ? input().radius
                                                : input().flip_ratio;
@@ -226,8 +227,10 @@ bool SliderFloat(const char *label, float *value, float, float, const char *,
 
 bool Checkbox(const char *label, bool *value) {
   const std::string_view name = label;
-  check(name == "Floor grid" || name == "ImGui widget examples",
+  check(name == "Floor grid" || name == "ImGui widget examples" ||
+            name == "APIC transfer",
         "unexpected checkbox");
+  if (name == "APIC transfer") return false;
   const bool changed =
       name == "Floor grid" ? input().grid_checkbox : input().demo_checkbox;
   if (changed) *value = !*value;
