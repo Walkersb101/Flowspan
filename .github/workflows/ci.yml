@@ -36,7 +36,7 @@ jobs:
           CMAKE_BUILD_PARALLEL_LEVEL: ${{ env.CI_BUILD_JOBS }}
         run: ${{ runner.environment == 'self-hosted' && 'uv' || 'pipx run --spec uv uv' }} run tools/coverage.py
 
-  test:
+  unit-tests:
     runs-on: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'flowspan-ci' || 'ubuntu-24.04' }}
     strategy:
       fail-fast: false
@@ -51,5 +51,39 @@ jobs:
         run: cmake --preset ${{ matrix.preset }} -DFLIP_TEST_OMP_THREADS=1
       - name: Build
         run: cmake --build --preset ${{ matrix.preset }} -j "$CI_BUILD_JOBS"
-      - name: Test
-        run: ctest --preset ${{ matrix.preset }} --parallel "$CI_BUILD_JOBS"
+      - name: Test FLIP / APIC / Vorticity
+        run: ./build/${{ matrix.preset }}/flip_tests "[apic],[vorticity],[projection],[flip]"
+      - name: Test LBM / Coupling
+        run: ./build/${{ matrix.preset }}/flip_tests "[lbm],[coupling]"
+      - name: Test Chimera / Split
+        run: ./build/${{ matrix.preset }}/flip_tests "[chimera],[split]"
+      - name: Test full CTest (non-MPI)
+        run: ctest --preset ${{ matrix.preset }} -E "^mpi_" --parallel "$CI_BUILD_JOBS" --output-on-failure
+
+  mpi-tests:
+    runs-on: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'flowspan-ci' || 'ubuntu-24.04' }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install MPI
+        if: runner.environment == 'github-hosted'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libopenmpi-dev openmpi-bin
+      - name: Configure (MPI)
+        run: cmake -S . -B build/mpi -DCMAKE_BUILD_TYPE=Release -DFLIP_BUILD_VIEWER=OFF -DFLIP_BUILD_MPI=ON -DFLIP_TEST_OMP_THREADS=1
+      - name: Build (MPI)
+        run: cmake --build build/mpi -j "$CI_BUILD_JOBS"
+      - name: Test MPI LBM
+        env:
+          OMPI_MCA_rmaps_base_oversubscribe: "1"
+        run: ctest --test-dir build/mpi -R "^mpi_lbm" --output-on-failure
+      - name: Test MPI Chimera
+        env:
+          OMPI_MCA_rmaps_base_oversubscribe: "1"
+        run: ctest --test-dir build/mpi -R "^mpi_chimera" --output-on-failure
+      - name: Test MPI Split / Wave
+        env:
+          OMPI_MCA_rmaps_base_oversubscribe: "1"
+        run: ctest --test-dir build/mpi -R "^mpi_" -E "^mpi_(lbm|chimera)" --output-on-failure
