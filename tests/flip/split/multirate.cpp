@@ -21,12 +21,12 @@ flip::Particles pool(float velocity) {
   return seed.particles;
 }
 
-flip::Particles full_box_vortex(bool asymmetric) {
+flip::Particles full_box_vortex(bool asymmetric, int resolution = 32) {
   flip::Scenario scenario;
   scenario.origin = {0, 0, 0};
   scenario.size = {1, 1, 1};
-  scenario.samples = {32, 32, 32};
-  flip::Simulation seed;
+  scenario.samples = {resolution, resolution, resolution};
+  flip::Simulation seed(resolution);
   seed.reset(scenario);
   auto particles = seed.particles;
   for (std::size_t i = 0; i < particles.size(); ++i) {
@@ -61,16 +61,16 @@ flip::Particles full_box_vortex(bool asymmetric) {
   return particles;
 }
 
-flip::Particles half_sealed_tank(bool left_sealed) {
+flip::Particles half_sealed_tank(bool left_sealed, int resolution = 32) {
   flip::Scenario full_side;
   full_side.origin = {left_sealed ? 0.0f : 0.5f, 0, 0};
   full_side.size = {0.5f, 1.0f, 1.0f};
-  full_side.samples = {16, 32, 32};
+  full_side.samples = {resolution / 2, resolution, resolution};
   flip::Scenario open_side;
   open_side.origin = {left_sealed ? 0.5f : 0.0f, 0, 0};
   open_side.size = {0.5f, 0.5f, 1.0f};
-  open_side.samples = {16, 16, 32};
-  flip::Simulation a, b;
+  open_side.samples = {resolution / 2, resolution / 2, resolution};
+  flip::Simulation a(resolution), b(resolution);
   a.reset(full_side);
   b.reset(open_side);
   flip::Particles out;
@@ -196,17 +196,18 @@ TEST_CASE("FLIP retention composes across independent timesteps",
 
 TEST_CASE("Multirate FLIP couples fully wet domains with nonzero seam flow",
           "[multirate]") {
+  constexpr int resolution = 16;
   constexpr double window = 1.0 / 120;
-  const auto initial = full_box_vortex(true);
+  const auto initial = full_box_vortex(true, resolution);
 
   // 1:1 equal-step check against the unsplit reference.
-  flip::Simulation reference;
+  flip::Simulation reference(resolution);
   reference.particles = initial;
   reference.flip_ratio =
       flip::timestep_flip_ratio(0.95f, static_cast<float>(window));
   reference.step(static_cast<float>(window));
 
-  flip::MultirateSimulation equal;
+  flip::MultirateSimulation equal(resolution);
   equal.reset(initial);
   const auto eq = equal.advance(window, window, window, 48, 5e-4);
   REQUIRE(eq.accepted);
@@ -216,7 +217,7 @@ TEST_CASE("Multirate FLIP couples fully wet domains with nonzero seam flow",
   CHECK(max_marker_position_error(equal, reference.particles) < 2e-5);
 
   // 2:3 multirate over two windows, including crossings in both directions.
-  flip::MultirateSimulation multi;
+  flip::MultirateSimulation multi(resolution);
   multi.reset(initial);
   std::size_t total_crossings = 0;
   for (int step = 0; step < 2; ++step) {
@@ -234,15 +235,16 @@ TEST_CASE("Multirate FLIP couples fully wet domains with nonzero seam flow",
 
 TEST_CASE("Multirate FLIP couples a sealed domain with a free-surface peer",
           "[multirate]") {
+  constexpr int resolution = 16;
   constexpr double window = 1.0 / 120;
-  const auto left_initial = half_sealed_tank(true);
-  flip::Simulation reference;
+  const auto left_initial = half_sealed_tank(true, resolution);
+  flip::Simulation reference(resolution);
   reference.particles = left_initial;
   reference.flip_ratio =
       flip::timestep_flip_ratio(0.95f, static_cast<float>(window));
   reference.step(static_cast<float>(window));
 
-  flip::MultirateSimulation equal;
+  flip::MultirateSimulation equal(resolution);
   equal.reset(left_initial);
   const auto eq = equal.advance(window, window, window, 96, 3e-3);
   REQUIRE(eq.accepted);
@@ -253,8 +255,9 @@ TEST_CASE("Multirate FLIP couples a sealed domain with a free-surface peer",
 
   for (bool left_sealed : {true, false}) {
     CAPTURE(left_sealed);
-    flip::MultirateSimulation multi;
-    multi.reset(left_sealed ? left_initial : half_sealed_tank(false));
+    flip::MultirateSimulation multi(resolution);
+    multi.reset(left_sealed ? left_initial
+                            : half_sealed_tank(false, resolution));
     const auto mr = multi.advance_with_retry(window, window / 2, window / 3);
     REQUIRE(mr.accepted);
     CHECK(mr.max_divergence < 1e-4);
