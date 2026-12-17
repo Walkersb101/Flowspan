@@ -19,6 +19,10 @@ struct WindWaterOptions {
   // Aerodynamic drag coupling coefficient (1/m) on free-surface water markers:
   //   a_drag = drag_coefficient * |u_air - u_p| * (u_air - u_p).
   float drag_coefficient = 0.25f;
+  // Optional sloped funnel floor inside the main cube: y_floor(x) =
+  // funnel_left_height * (1 - x / Lx), guiding fallen water into the outlet
+  // pipe. Set to 0 to disable.
+  float funnel_left_height_m = 0.0f;
   // Physical air properties for the LBM solver.
   double air_density_kg_m3 = 1.225;
   double air_kinematic_viscosity_m2_s = 0.015;
