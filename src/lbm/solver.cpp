@@ -162,8 +162,10 @@ void LbmSolver::step(std::array<double, 3> body_accel_ms2) {
   const auto g_lb = units_.to_lattice_accel(body_accel_ms2);
   const bool has_force = (g_lb[0] != 0.0 || g_lb[1] != 0.0 || g_lb[2] != 0.0);
 
+  constexpr std::size_t parallel_lbm_cell_threshold = 4096;
   // 1. Macroscopic moments + TRT collision + Guo forcing + push streaming
   //    (with halfway stationary/moving-wall bounce-back).
+#pragma omp parallel for collapse(2) if (n >= parallel_lbm_cell_threshold)
   for (int k = 0; k < nz; ++k) {
     for (int j = 0; j < ny; ++j) {
       for (int i = 0; i < nx; ++i) {
