@@ -155,7 +155,11 @@ Never remove checks or relax tolerances to raise a coverage score.
 
 Test each component in isolation and its contracts in integration. For a
 defect, reproduce the failing behavior with a regression test before closing
-the fix. Cover invalid inputs, exceptions, partial exchanges, rejected steps,
+the fix. When extending or specializing an existing simulation or coupling path
+(such as adding nested refinement, rotated domains, or multi-rank transport),
+review the existing regression tests for the base path and mirror or extend
+them for the new path — never assume base-path tests cover the new branch.
+Cover invalid inputs, exceptions, partial exchanges, rejected steps,
 replay, concurrency and boundaries where relevant. Assert observable outcomes
 with an independent expected result. Give tests involving peers timeouts.
 Exercise real transports alongside controlled fault injection.

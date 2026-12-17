@@ -133,3 +133,48 @@ TEST_CASE("Hydrostatic rest holds with trilinear air drag and LES",
     CHECK(d.max_air_speed_ms < 0.05);
   }
 }
+
+TEST_CASE("Nested 2:1 LBM air still deflects waterfall (skips solid water)",
+          "[coupling][lbm][flip]") {
+  constexpr float h = 0.05f;
+  const sim::Lattice3D cube(16, 16, 10, h);
+  const flip::ChimeraDomainSpec pipe{
+      sim::Lattice3D(8, 6, 6, h),
+      sim::RigidTransform3D::translation({0.75f, 0.0f, 0.10f}),
+      1,
+  };
+  const sim::ParticleSource source{{0.15f, 0.65f, 0.15f},
+                                   {0.10f, 0.08f, 0.20f},
+                                   {3, 2, 4},
+                                   {0, -0.4f, 0},
+                                   4000};
+  const sim::ParticleSink sink{{0.25f, 0.0f, 0.0f}, {0.15f, 0.30f, 0.30f}};
+
+  coupling::WindWaterOptions calm_opts;
+  calm_opts.wind_accel_ms2 = {0.0, 0.0, 0.0};
+  calm_opts.drag_coefficient = 1.8f;
+  coupling::WindWaterfallSimulation calm(cube, pipe, source, sink, 0.008f,
+                                         calm_opts);
+  calm.add_air_refinement_region({0.10f, 0.10f, 0.10f}, {0.65f, 0.70f, 0.40f},
+                                 2, 1);
+
+  coupling::WindWaterOptions windy_opts = calm_opts;
+  windy_opts.wind_accel_ms2 = {6.0, 0.0, 0.0};
+  coupling::WindWaterfallSimulation windy(cube, pipe, source, sink, 0.008f,
+                                          windy_opts);
+  windy.add_air_refinement_region({0.10f, 0.10f, 0.10f}, {0.65f, 0.70f, 0.40f},
+                                  2, 1);
+
+  for (int step = 0; step < 50; ++step) {
+    calm.step();
+    windy.step();
+  }
+
+  const auto mean_x = [](const flip::Particles &p) {
+    double sum = 0.0;
+    for (float x : p.x) sum += x;
+    return p.size() ? sum / double(p.size()) : 0.0;
+  };
+  CHECK(mean_x(windy.chimera().domain(0).particles) >
+        mean_x(calm.chimera().domain(0).particles) + 0.01);
+}
