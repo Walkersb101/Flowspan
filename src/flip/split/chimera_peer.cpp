@@ -163,6 +163,7 @@ ChimeraPeerWindowStats ChimeraPeer::step_window(float window_dt) {
   const chimera_detail::BoundaryCache boundary{my_fringes_,
                                                solid_wall_indices_};
 
+  const std::array<ChimeraDomainSpec, 2> pair_specs{local_spec_, partner_spec_};
   for (int iter = 0; iter < options_.max_iterations; ++iter) {
     restore_snapshot(start);
     exited_to_partner = Particles{};
@@ -175,9 +176,8 @@ ChimeraPeerWindowStats ChimeraPeer::step_window(float window_dt) {
             pressure_start[f] + alpha * (pressure_end[f] - pressure_start[f]);
       }
       chimera_detail::run_chimera_substep(
-          sim_, local_spec_, partner_spec_, options_, boundary, dt,
-          iter > 0 || s > 0, substep_v, substep_p, exited_to_partner,
-          dirichlet_scratch);
+          sim_, pair_specs, 0, options_, boundary, dt, iter > 0 || s > 0,
+          substep_v, substep_p, exited_to_partner, dirichlet_scratch);
     }
 
     const auto latest_v =

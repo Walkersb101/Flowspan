@@ -84,7 +84,7 @@ TEST_CASE("45-degree Chimera 2:1 multirate pours fluid into bottom rectangle",
   constexpr float window_dt = 0.01f;
   for (int step = 0; step < 40; ++step) {
     const auto stats = chimera.step_window(window_dt);
-    total_top_to_bottom += stats.markers_transferred[1];
+    total_top_to_bottom += stats.markers_received[0];
     REQUIRE(chimera.total_particles() == initial_total);
     CHECK(std::isfinite(stats.max_fringe_pressure_jump));
     CHECK(std::isfinite(stats.max_abs_divergence[0]));
@@ -165,7 +165,7 @@ TEST_CASE("Static Chimera couples 2:1 coarse-fine grids stably",
   std::size_t transferred = 0;
   for (int step = 0; step < 25; ++step) {
     const auto stats = chimera.step_window(0.01f);
-    transferred += stats.markers_transferred[1];
+    transferred += stats.markers_received[0];
     REQUIRE(chimera.total_particles() == initial_total);
     CHECK(stats.max_abs_divergence[0] < 5e-3f);
     CHECK(stats.max_abs_divergence[1] < 1e-2f);
@@ -178,4 +178,51 @@ TEST_CASE("Static Chimera couples 2:1 coarse-fine grids stably",
     CHECK(energy <= initial_energy * 1.15);
   }
   CHECK(transferred > 0);
+}
+
+TEST_CASE("Static Chimera supports 3 domains in a half-pipe configuration",
+          "[flip][chimera]") {
+  constexpr float h = 0.05f;
+  const float angle = std::numbers::pi_v<float> / 4.0f;
+  // Domain 0: horizontal tank (2x steps)
+  // Domain 1: right -45 deg ramp (1x steps)
+  // Domain 2: left +45 deg ramp (1x steps)
+  flip::ChimeraSimulation chimera({
+      {sim::Lattice3D(24, 10, 8, h), sim::RigidTransform3D::identity(), 2},
+      {sim::Lattice3D(8, 20, 8, h),
+       sim::RigidTransform3D::rotation_z(-angle, {0.90f, 0.29f, 0.0f}), 1},
+      {sim::Lattice3D(8, 20, 8, h),
+       sim::RigidTransform3D::rotation_z(angle, {0.02f, 0.01f, 0.0f}), 1},
+  });
+  REQUIRE(chimera.domain_count() == 3);
+  REQUIRE_FALSE(chimera.fringe_faces(0).empty());
+  REQUIRE_FALSE(chimera.fringe_faces(1).empty());
+  REQUIRE_FALSE(chimera.fringe_faces(2).empty());
+
+  // Seed water on the right ramp (domain 1).
+  chimera.seed_local_block(1, {0.06f, 0.35f, 0.05f}, {0.28f, 0.50f, 0.30f},
+                           {6, 12, 6});
+  const std::size_t initial_total = chimera.total_particles();
+  double initial_energy = 0.0;
+  for (int d = 0; d < 3; ++d) {
+    initial_energy += flip::test::specific_mechanical_energy(
+        chimera.domain(d).particles, chimera.spec(d).transform);
+  }
+  REQUIRE(initial_total > 0);
+
+  std::size_t received_by_bottom = 0;
+  for (int step = 0; step < 30; ++step) {
+    const auto stats = chimera.step_window(0.01f);
+    received_by_bottom += stats.markers_received[0];
+    REQUIRE(chimera.total_particles() == initial_total);
+    double energy = 0.0;
+    for (int d = 0; d < 3; ++d) {
+      CHECK(stats.max_abs_divergence[d] < 5e-3f);
+      CHECK(chimera.domain(d).diagnostics().max_speed < 6.0f);
+      energy += flip::test::specific_mechanical_energy(
+          chimera.domain(d).particles, chimera.spec(d).transform);
+    }
+    CHECK(energy <= initial_energy * 1.15);
+  }
+  CHECK(received_by_bottom > 0);
 }

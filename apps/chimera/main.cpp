@@ -39,8 +39,8 @@ int main(int argc, char **argv) {
   std::size_t total_1_to_0 = 0;
   for (int w = 1; w <= windows; ++w) {
     const auto stats = chimera.step_window(window_dt);
-    total_0_to_1 += stats.markers_transferred[0];
-    total_1_to_0 += stats.markers_transferred[1];
+    total_0_to_1 += stats.markers_received[1];
+    total_1_to_0 += stats.markers_received[0];
     if (w == 1 || w % 10 == 0 || w == windows) {
       std::cout << "window " << std::setw(3) << w
                 << " | iters=" << stats.iterations

@@ -2,6 +2,7 @@
 
 #include <array>
 #include <cstddef>
+#include <memory>
 #include <vector>
 
 #include "flip/simulation.hpp"
@@ -30,6 +31,7 @@ struct ChimeraFringeFace {
   int i = 0;
   int j = 0;
   int k = 0;
+  int donor_domain = -1;
   std::array<float, 3> world_position{0, 0, 0};
   std::array<float, 3> partner_local_position{0, 0, 0};
 };
@@ -39,25 +41,28 @@ struct ChimeraWindowStats {
   bool converged = false;
   float max_fringe_velocity_change = 0.0f;
   float max_fringe_pressure_jump = 0.0f;
-  std::array<float, 2> max_abs_divergence{0.0f, 0.0f};
-  std::array<std::size_t, 2> markers_transferred{0, 0};  // 0->1, 1->0
+  std::vector<float> max_abs_divergence;
+  std::vector<std::size_t> markers_received;
 };
 
-// Static overset (Chimera) coupled FLIP simulation with two overlapping
-// domains, each with its own static rigid transform and integer substep count
-// per coupling window. Domain 0 has ownership priority in the overlap region.
+// Static overset (Chimera) coupled FLIP simulation with an arbitrary number of
+// overlapping domains, each with its own static rigid transform and integer
+// substep count per coupling window. Lower domain indices have ownership
+// priority in overlap regions.
 class ChimeraSimulation {
  public:
+  explicit ChimeraSimulation(std::vector<ChimeraDomainSpec> specs,
+                             ChimeraOptions options = {});
   ChimeraSimulation(ChimeraDomainSpec primary, ChimeraDomainSpec secondary,
                     ChimeraOptions options = {});
 
-  // Adds a marker specified in world coordinates to the owning domain.
-  // Returns the owning domain index (0 or 1), or -1 if outside both domains.
+  // Adds a marker specified in world coordinates to the highest-priority
+  // containing domain. Returns the owning domain index, or -1 if outside all.
   int add_world_particle(std::array<float, 3> world_position,
                          std::array<float, 3> world_velocity = {0, 0, 0});
 
   // Seeds a rectangular block of markers in domain `domain_index`'s local
-  // coordinates. Markers that fall in the other domain's priority region are
+  // coordinates. Markers that fall in a higher-priority domain's overlap are
   // routed to the owning domain automatically.
   void seed_local_block(int domain_index, std::array<float, 3> local_origin,
                         std::array<float, 3> local_size,
@@ -66,14 +71,17 @@ class ChimeraSimulation {
 
   ChimeraWindowStats step_window(float window_dt);
 
-  const Simulation &domain(int index) const { return domains_[index]; }
-  Simulation &domain(int index) { return domains_[index]; }
+  std::size_t domain_count() const { return domains_.size(); }
+  const Simulation &domain(int index) const { return *domains_[index]; }
+  Simulation &domain(int index) { return *domains_[index]; }
   const ChimeraDomainSpec &spec(int index) const { return specs_[index]; }
   const std::vector<ChimeraFringeFace> &fringe_faces(int index) const {
     return fringe_faces_[index];
   }
   std::size_t total_particles() const {
-    return domains_[0].particles.size() + domains_[1].particles.size();
+    std::size_t total = 0;
+    for (const auto &d : domains_) total += d->particles.size();
+    return total;
   }
 
   // Samples a domain's staggered velocity field at a world-space point and
@@ -94,17 +102,17 @@ class ChimeraSimulation {
     std::vector<CellType> cell_types;
   };
 
-  std::array<ChimeraDomainSpec, 2> specs_;
+  std::vector<ChimeraDomainSpec> specs_;
   ChimeraOptions options_;
-  std::array<Simulation, 2> domains_;
-  std::array<std::vector<ChimeraFringeFace>, 2> fringe_faces_;
-  std::array<std::array<std::vector<std::size_t>, 3>, 2> solid_wall_indices_;
+  std::vector<std::unique_ptr<Simulation>> domains_;
+  std::vector<std::vector<ChimeraFringeFace>> fringe_faces_;
+  std::vector<std::array<std::vector<std::size_t>, 3>> solid_wall_indices_;
 
   void build_static_overlap();
   DomainSnapshot capture_snapshot(int domain_index) const;
   void restore_snapshot(int domain_index, const DomainSnapshot &snapshot);
-  std::array<std::size_t, 2> handoff_markers(
-      const std::array<Particles, 2> &exited_to_partner);
+  std::vector<std::size_t> handoff_markers(
+      const std::vector<Particles> &exited_to_partner);
 };
 
 }  // namespace flip

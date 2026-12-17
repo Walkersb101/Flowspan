@@ -136,9 +136,10 @@ struct BoundaryCache {
   std::array<std::vector<std::size_t>, 3> solid_wall_indices;
 };
 
-inline BoundaryCache build_boundary_cache(const ChimeraDomainSpec &receiver,
-                                          const ChimeraDomainSpec &donor) {
+inline BoundaryCache build_boundary_cache(
+    std::span<const ChimeraDomainSpec> all_specs, int receiver_index) {
   BoundaryCache cache;
+  const auto &receiver = all_specs[receiver_index];
   const sim::StaggeredFaces dummy_faces(receiver.lattice);
   const auto &cells = receiver.lattice;
   for (int axis = 0; axis < 3; ++axis) {
@@ -156,8 +157,20 @@ inline BoundaryCache build_boundary_cache(const ChimeraDomainSpec &receiver,
           if (coord != 0 && coord != boundary_max) continue;
           const auto local_pos = field.lattice.position(i, j, k, offset);
           const auto world_pos = receiver.transform.point_to_world(local_pos);
-          const auto donor_local = donor.transform.point_to_local(world_pos);
-          if (inside_box(donor, donor_local)) {
+          int donor_index = -1;
+          std::array<float, 3> donor_local{};
+          for (int p = 0; p < static_cast<int>(all_specs.size()); ++p) {
+            if (p == receiver_index) continue;
+            const auto candidate =
+                all_specs[p].transform.point_to_local(world_pos);
+            if (inside_box(all_specs[p], candidate)) {
+              donor_index = p;
+              donor_local = candidate;
+              break;
+            }
+          }
+          if (donor_index >= 0) {
+            const auto &donor = all_specs[donor_index];
             std::array<float, 3> local_normal{0.0f, 0.0f, 0.0f};
             local_normal[axis] = (coord == 0) ? -1.0f : 1.0f;
             const auto world_normal =
@@ -171,7 +184,8 @@ inline BoundaryCache build_boundary_cache(const ChimeraDomainSpec &receiver,
                 donor_local[2] + half_cell * dh * donor_normal[2],
             };
             if (!inside_box(donor, sample_pos)) sample_pos = donor_local;
-            cache.fringes.push_back({axis, i, j, k, world_pos, sample_pos});
+            cache.fringes.push_back(
+                {axis, i, j, k, donor_index, world_pos, sample_pos});
           } else {
             cache.solid_wall_indices[axis].push_back(field.index(i, j, k));
           }
@@ -182,13 +196,20 @@ inline BoundaryCache build_boundary_cache(const ChimeraDomainSpec &receiver,
   return cache;
 }
 
+inline BoundaryCache build_boundary_cache(const ChimeraDomainSpec &receiver,
+                                          const ChimeraDomainSpec &donor) {
+  const std::array<ChimeraDomainSpec, 2> pair{receiver, donor};
+  return build_boundary_cache(pair, 0);
+}
+
 inline void run_chimera_substep(
-    Simulation &sim, const ChimeraDomainSpec &local_spec,
-    const ChimeraDomainSpec &partner_spec, const ChimeraOptions &options,
+    Simulation &sim, std::span<const ChimeraDomainSpec> all_specs,
+    int domain_index, const ChimeraOptions &options,
     const BoundaryCache &boundary, float dt, bool warm_start,
     const std::vector<float> &fringe_normal_velocity,
     const std::vector<float> &fringe_pressure, Particles &exited_to_partner,
     std::vector<BoundaryPressureBC> &dirichlet_scratch) {
+  const auto &local_spec = all_specs[domain_index];
   auto &grid = sim.grid;
   const auto &lat = grid.cells;
   const int nx = lat.nx, ny = lat.ny, nz = lat.nz;
@@ -275,8 +296,15 @@ inline void run_chimera_substep(
     std::array<float, 3> vel{sim.particles.vx[p], sim.particles.vy[p],
                              sim.particles.vz[p]};
     const auto world_pos = local_spec.transform.point_to_world(pos);
-    const auto partner_local = partner_spec.transform.point_to_local(world_pos);
-    const bool in_partner = inside_box(partner_spec, partner_local);
+    bool in_partner = false;
+    for (int p = 0; p < static_cast<int>(all_specs.size()); ++p) {
+      if (p == domain_index) continue;
+      if (inside_box(all_specs[p],
+                     all_specs[p].transform.point_to_local(world_pos))) {
+        in_partner = true;
+        break;
+      }
+    }
     if (!inside_box(local_spec, pos) && in_partner) {
       append_particle(exited_to_partner, pos, vel);
       continue;
