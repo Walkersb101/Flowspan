@@ -1,1 +1,4 @@
-target_sources(flip_tests PRIVATE solver.cpp)
+target_sources(flip_tests PRIVATE
+    solver.cpp
+    peer.cpp
+)
