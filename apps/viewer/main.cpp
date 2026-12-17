@@ -179,10 +179,13 @@ void draw_lbm_field(const lbm::LbmSolver &solver, bool draw_obstacle) {
 
 std::unique_ptr<coupling::WindWaterfallSimulation> make_wind_water_scene() {
   constexpr float h = 0.05f;
+  constexpr float outlet_pipe_tilt_rad = -std::numbers::pi_v<float> / 12.0f;
+  constexpr float funnel_left_height_m = 0.28f;
   const sim::Lattice3D main_cube(20, 20, 12, h);  // 1.0 x 1.0 x 0.6 m
   const flip::ChimeraDomainSpec outlet_pipe{
       sim::Lattice3D(10, 6, 6, h),
-      sim::RigidTransform3D::translation({0.95f, 0.0f, 0.15f}),
+      sim::RigidTransform3D::rotation_z(outlet_pipe_tilt_rad,
+                                        {0.95f, 0.02f, 0.15f}),
       1,
   };
   const sim::ParticleSource source{
@@ -197,6 +200,7 @@ std::unique_ptr<coupling::WindWaterfallSimulation> make_wind_water_scene() {
   opts.lbm_substeps = 4;
   opts.wind_accel_ms2 = {5.0, 0.0, 0.0};
   opts.drag_coefficient = 0.9f;
+  opts.funnel_left_height_m = funnel_left_height_m;
   return std::make_unique<coupling::WindWaterfallSimulation>(
       main_cube, outlet_pipe, source, sink, 0.008f, opts);
 }
@@ -523,6 +527,17 @@ int main(int argc, char **argv) {
       draw_lbm_field(*lbm_solver, true);
     } else if (wind_mode()) {
       draw_lbm_field(wind_water->air(), false);
+      const float funnel_h = wind_water->options().funnel_left_height_m;
+      if (funnel_h > 0.0f) {
+        const auto &lat = wind_water->air().lattice();
+        const float lx = lat.nx * lat.spacing;
+        const float lz = lat.nz * lat.spacing;
+        constexpr Color funnel_color{180, 195, 215, 255};
+        DrawLine3D({0.0f, funnel_h, 0.0f}, {lx, 0.0f, 0.0f}, funnel_color);
+        DrawLine3D({0.0f, funnel_h, lz}, {lx, 0.0f, lz}, funnel_color);
+        DrawLine3D({0.0f, funnel_h, 0.0f}, {0.0f, funnel_h, lz}, funnel_color);
+        DrawLine3D({lx, 0.0f, 0.0f}, {lx, 0.0f, lz}, funnel_color);
+      }
       draw_transformed_box(wind_water->chimera().spec(1).lattice,
                            wind_water->chimera().spec(1).transform, ORANGE);
       draw_transformed_particles(wind_water->chimera().domain(0).particles,

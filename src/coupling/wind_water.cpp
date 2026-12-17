@@ -292,6 +292,30 @@ void WindWaterfallSimulation::step() {
   // 4. Advance the 2-domain Chimera water system (main cube + outlet pipe).
   chimera_.step_window(flip_dt_);
 
+  // 4b. Optional sloped funnel floor inside Domain 0 (high on left x=0, low at
+  // outlet x=Lx) so water slides briskly into the Chimera outlet pipe.
+  if (options_.funnel_left_height_m > 0.0f) {
+    const float lx = main_lattice_.nx * main_lattice_.spacing;
+    const float h_left = options_.funnel_left_height_m;
+    const float inv_len = 1.0f / std::sqrt(lx * lx + h_left * h_left);
+    // Outward unit normal pointing into the fluid above y = h_left * (1 - x/lx)
+    const float nx_f = h_left * inv_len;
+    const float ny_f = lx * inv_len;
+    auto &p = chimera_.domain(0).particles;
+    for (std::size_t idx = 0; idx < p.size(); ++idx) {
+      const float x_clamped = std::clamp(p.x[idx], 0.0f, lx);
+      const float y_floor = h_left * (1.0f - x_clamped / lx);
+      if (p.y[idx] < y_floor) {
+        p.y[idx] = y_floor;
+        const float vn = p.vx[idx] * nx_f + p.vy[idx] * ny_f;
+        if (vn < 0.0f) {
+          p.vx[idx] -= vn * nx_f;
+          p.vy[idx] -= vn * ny_f;
+        }
+      }
+    }
+  }
+
   // 5. Drain markers reaching the sink at the end of the outlet pipe (Domain
   // 1).
   total_drained_ += sim::drain_particles(chimera_.domain(1).particles, sink_);
