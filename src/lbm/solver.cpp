@@ -1,0 +1,218 @@
+#include "lbm/solver.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <stdexcept>
+
+namespace lbm {
+namespace {
+
+inline constexpr double min_relaxation_time = 0.5;
+inline constexpr double half = 0.5;
+inline constexpr double moving_wall_factor = 2.0;
+
+int wrap_index(int coord, int size) {
+  if (coord < 0) return coord + size;
+  if (coord >= size) return coord - size;
+  return coord;
+}
+
+}  // namespace
+
+LbmSolver::LbmSolver(sim::Lattice3D lattice, LbmUnits units)
+    : lattice_(lattice),
+      units_(units),
+      states_(lattice_.size(), CellState::fluid),
+      f_(d3q19_directions * lattice_.size(), 0.0),
+      f_next_(d3q19_directions * lattice_.size(), 0.0),
+      rho_(lattice_.size(), 1.0),
+      ux_(lattice_.size(), 0.0),
+      uy_(lattice_.size(), 0.0),
+      uz_(lattice_.size(), 0.0),
+      wall_ux_(lattice_.size(), 0.0),
+      wall_uy_(lattice_.size(), 0.0),
+      wall_uz_(lattice_.size(), 0.0) {
+  if (!std::isfinite(units_.dx_m) || units_.dx_m <= 0.0 ||
+      !std::isfinite(units_.dt_s) || units_.dt_s <= 0.0 ||
+      !std::isfinite(units_.density_kg_m3) || units_.density_kg_m3 <= 0.0 ||
+      !std::isfinite(units_.kinematic_viscosity_m2_s) ||
+      units_.kinematic_viscosity_m2_s <= 0.0) {
+    throw std::invalid_argument(
+        "LBM physical units must be finite and positive");
+  }
+  const double tau_p = units_.tau_plus();
+  const double tau_m = units_.tau_minus();
+  if (!(tau_p > min_relaxation_time && tau_m > min_relaxation_time)) {
+    throw std::invalid_argument(
+        "LBM relaxation times must exceed 0.5 for stability");
+  }
+  omega_plus_ = 1.0 / tau_p;
+  omega_minus_ = 1.0 / tau_m;
+  reset();
+}
+
+void LbmSolver::reset(double rho_lb, std::array<double, 3> u_ms) {
+  if (!std::isfinite(rho_lb) || rho_lb <= 0.0)
+    throw std::invalid_argument("Initial lattice density must be positive");
+  const auto u_lb = units_.to_lattice_velocity(u_ms);
+  const std::size_t n = lattice_.size();
+  for (std::size_t idx = 0; idx < n; ++idx) {
+    rho_[idx] = rho_lb;
+    ux_[idx] = u_lb[0];
+    uy_[idx] = u_lb[1];
+    uz_[idx] = u_lb[2];
+    for (std::size_t q = 0; q < d3q19_directions; ++q) {
+      f_[q * n + idx] = d3q19_equilibrium(q, rho_lb, u_lb);
+    }
+  }
+}
+
+void LbmSolver::set_solid(int i, int j, int k,
+                          std::array<double, 3> wall_velocity_ms) {
+  const auto idx = lattice_.index(i, j, k);
+  const auto u_lb = units_.to_lattice_velocity(wall_velocity_ms);
+  states_[idx] = CellState::solid;
+  wall_ux_[idx] = u_lb[0];
+  wall_uy_[idx] = u_lb[1];
+  wall_uz_[idx] = u_lb[2];
+  ux_[idx] = u_lb[0];
+  uy_[idx] = u_lb[1];
+  uz_[idx] = u_lb[2];
+}
+
+void LbmSolver::set_fluid(int i, int j, int k) {
+  const auto idx = lattice_.index(i, j, k);
+  states_[idx] = CellState::fluid;
+  wall_ux_[idx] = wall_uy_[idx] = wall_uz_[idx] = 0.0;
+}
+
+void LbmSolver::step(std::array<double, 3> body_accel_ms2) {
+  const int nx = lattice_.nx;
+  const int ny = lattice_.ny;
+  const int nz = lattice_.nz;
+  const std::size_t n = lattice_.size();
+  const auto g_lb = units_.to_lattice_accel(body_accel_ms2);
+  const bool has_force = (g_lb[0] != 0.0 || g_lb[1] != 0.0 || g_lb[2] != 0.0);
+
+  // 1. Macroscopic moments + TRT collision + Guo forcing + push streaming
+  //    (with halfway stationary/moving-wall bounce-back).
+  for (int k = 0; k < nz; ++k) {
+    for (int j = 0; j < ny; ++j) {
+      for (int i = 0; i < nx; ++i) {
+        const std::size_t idx = lattice_.index(i, j, k);
+        if (states_[idx] == CellState::solid) continue;
+
+        std::array<double, d3q19_directions> f_loc{};
+        double rho = 0.0;
+        double mx = 0.0, my = 0.0, mz = 0.0;
+        for (std::size_t q = 0; q < d3q19_directions; ++q) {
+          const double fq = f_[q * n + idx];
+          f_loc[q] = fq;
+          rho += fq;
+          mx += d3q19_c[q][0] * fq;
+          my += d3q19_c[q][1] * fq;
+          mz += d3q19_c[q][2] * fq;
+        }
+        const double inv_rho = 1.0 / rho;
+        const std::array<double, 3> force{rho * g_lb[0], rho * g_lb[1],
+                                          rho * g_lb[2]};
+        const std::array<double, 3> u{
+            (mx + half * force[0]) * inv_rho,
+            (my + half * force[1]) * inv_rho,
+            (mz + half * force[2]) * inv_rho,
+        };
+        rho_[idx] = rho;
+        ux_[idx] = u[0];
+        uy_[idx] = u[1];
+        uz_[idx] = u[2];
+
+        std::array<double, d3q19_directions> feq{};
+        for (std::size_t q = 0; q < d3q19_directions; ++q)
+          feq[q] = d3q19_equilibrium(q, rho, u);
+
+        // TRT collision: relax symmetric (+) part with omega_plus_ and
+        // antisymmetric (-) part with omega_minus_.
+        for (std::size_t q = 0; q < d3q19_directions; ++q) {
+          const std::size_t q_opp = d3q19_opposite[q];
+          const double f_plus = half * (f_loc[q] + f_loc[q_opp]);
+          const double f_minus = half * (f_loc[q] - f_loc[q_opp]);
+          const double feq_plus = half * (feq[q] + feq[q_opp]);
+          const double feq_minus = half * (feq[q] - feq[q_opp]);
+          double f_post = f_loc[q] - omega_plus_ * (f_plus - feq_plus) -
+                          omega_minus_ * (f_minus - feq_minus);
+
+          if (has_force) {
+            const double cx = d3q19_c[q][0];
+            const double cy = d3q19_c[q][1];
+            const double cz = d3q19_c[q][2];
+            const double cu = cx * u[0] + cy * u[1] + cz * u[2];
+            const double cf = cx * force[0] + cy * force[1] + cz * force[2];
+            const double uf =
+                u[0] * force[0] + u[1] * force[1] + u[2] * force[2];
+            // Guo forcing split into symmetric/antisymmetric TRT parts.
+            const double s_plus =
+                d3q19_w[q] *
+                (inv_two_cs_fourth * 2.0 * cu * cf - inv_cs_squared * uf);
+            const double s_minus = d3q19_w[q] * inv_cs_squared * cf;
+            f_post += (1.0 - half * omega_plus_) * s_plus +
+                      (1.0 - half * omega_minus_) * s_minus;
+          }
+
+          const int ni = wrap_index(i + d3q19_c[q][0], nx);
+          const int nj = wrap_index(j + d3q19_c[q][1], ny);
+          const int nk = wrap_index(k + d3q19_c[q][2], nz);
+          const std::size_t n_idx = lattice_.index(ni, nj, nk);
+          if (states_[n_idx] == CellState::solid) {
+            // Halfway bounce-back with optional moving-wall momentum injection.
+            const double c_dot_uw = d3q19_c[q][0] * wall_ux_[n_idx] +
+                                    d3q19_c[q][1] * wall_uy_[n_idx] +
+                                    d3q19_c[q][2] * wall_uz_[n_idx];
+            f_next_[q_opp * n + idx] = f_post - moving_wall_factor *
+                                                    d3q19_w[q] * rho *
+                                                    inv_cs_squared * c_dot_uw;
+          } else {
+            f_next_[q * n + n_idx] = f_post;
+          }
+        }
+      }
+    }
+  }
+
+  f_.swap(f_next_);
+
+  // 2. Refresh macroscopic fields after streaming so queries reflect t + dt.
+  for (std::size_t idx = 0; idx < n; ++idx) {
+    if (states_[idx] == CellState::solid) continue;
+    double rho = 0.0, mx = 0.0, my = 0.0, mz = 0.0;
+    for (std::size_t q = 0; q < d3q19_directions; ++q) {
+      const double fq = f_[q * n + idx];
+      rho += fq;
+      mx += d3q19_c[q][0] * fq;
+      my += d3q19_c[q][1] * fq;
+      mz += d3q19_c[q][2] * fq;
+    }
+    const double inv_rho = 1.0 / rho;
+    rho_[idx] = rho;
+    ux_[idx] = (mx + half * rho * g_lb[0]) * inv_rho;
+    uy_[idx] = (my + half * rho * g_lb[1]) * inv_rho;
+    uz_[idx] = (mz + half * rho * g_lb[2]) * inv_rho;
+  }
+}
+
+LbmDiagnostics LbmSolver::diagnostics() const {
+  LbmDiagnostics diag;
+  const std::size_t n = lattice_.size();
+  for (std::size_t idx = 0; idx < n; ++idx) {
+    if (states_[idx] == CellState::solid) continue;
+    ++diag.fluid_cells;
+    diag.total_mass_lb += rho_[idx];
+    const double u2 =
+        ux_[idx] * ux_[idx] + uy_[idx] * uy_[idx] + uz_[idx] * uz_[idx];
+    diag.kinetic_energy_lb += half * rho_[idx] * u2;
+    diag.max_speed_lb = std::max(diag.max_speed_lb, std::sqrt(u2));
+  }
+  diag.max_speed_ms = diag.max_speed_lb * units_.velocity_scale_ms();
+  return diag;
+}
+
+}  // namespace lbm
