@@ -233,6 +233,10 @@ bool Checkbox(const char *label, bool *value) {
   if (changed) *value = !*value;
   return changed;
 }
+bool Combo(const char *label, int *, const char *const *, int, int) {
+  check(std::string_view(label) == "Mode", "unexpected combo");
+  return false;
+}
 void ShowDemoWindow(bool *) { output().demo_shown = true; }
 }  // namespace ImGui
 
