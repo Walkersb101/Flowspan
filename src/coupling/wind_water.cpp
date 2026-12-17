@@ -329,15 +329,27 @@ void WindWaterfallSimulation::apply_air_drag_to_cube() {
 
       const auto world_pos =
           spec.transform.point_to_world({p.x[idx], p.y[idx], p.z[idx]});
-      std::array<float, 3> u_air_world;
-      if (air_.level_count() > 1) {
-        const auto u_d = air_.sample_world_velocity(world_pos);
-        u_air_world = {static_cast<float>(u_d[0]), static_cast<float>(u_d[1]),
-                       static_cast<float>(u_d[2])};
-      } else if (!sample_air_velocity(air_.level(0), main_lattice_, world_pos,
-                                      u_air_world)) {
-        continue;
+      // Sample active fluid air cells (skipping solid water cells!) from the
+      // finest nested LBM level containing world_pos.
+      std::array<float, 3> u_air_world{0.0f, 0.0f, 0.0f};
+      bool sampled = false;
+      for (int lvl = air_.level_count() - 1; lvl >= 0; --lvl) {
+        const auto &lvl_solver = air_.level(lvl);
+        const auto &llat = lvl_solver.lattice();
+        const float lh = llat.spacing;
+        if (world_pos[0] >= llat.origin[0] &&
+            world_pos[0] <= llat.origin[0] + float(llat.nx) * lh &&
+            world_pos[1] >= llat.origin[1] &&
+            world_pos[1] <= llat.origin[1] + float(llat.ny) * lh &&
+            world_pos[2] >= llat.origin[2] &&
+            world_pos[2] <= llat.origin[2] + float(llat.nz) * lh) {
+          if (sample_air_velocity(lvl_solver, llat, world_pos, u_air_world)) {
+            sampled = true;
+            break;
+          }
+        }
       }
+      if (!sampled) continue;
       const auto u_air = spec.transform.vector_to_local(u_air_world);
       const float rel_x = u_air[0] - p.vx[idx];
       const float rel_y = u_air[1] - p.vy[idx];
