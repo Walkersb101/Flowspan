@@ -210,9 +210,9 @@ std::unique_ptr<coupling::WindWaterfallSimulation> make_wind_water_scene() {
   const sim::ParticleSink sink{{0.35f, 0.0f, 0.0f}, {0.15f, 0.34f, 0.34f}};
   coupling::WindWaterOptions opts;
   opts.lbm_substeps = 3;
-  opts.wind_accel_ms2 = {3.2, 0.0, 0.0};
-  opts.drag_coefficient = 1.8f;
-  opts.air_kinematic_viscosity_m2_s = 0.0015;
+  opts.wind_accel_ms2 = {1.8, 0.0, 0.0};
+  opts.drag_coefficient = 2.2f;
+  opts.air_kinematic_viscosity_m2_s = 0.003;
   opts.funnel_left_height_m = funnel_left_height_m;
   auto sim = std::make_unique<coupling::WindWaterfallSimulation>(
       main_cube, outlet_pipe, source, sink, 0.007f, opts);
@@ -546,19 +546,25 @@ int main(int argc, char **argv) {
                                                            : 8;
     while (accumulator >= dt && substeps < max_substeps) {
       const double start = GetTime();
-      if (chimera_mode())
-        chimera_stats = chimera->step_window(dt);
-      else if (lbm_mode())
-        lbm_solver->step({0.8, 0.0, 0.0});
-      else if (wind_mode()) {
-        // Gentle 3D gust perturbation in y/z to seed Kelvin-Helmholtz eddies.
-        wind_water->options().wind_accel_ms2[1] =
-            0.8 * std::sin(simulation_time * 5.0);
-        wind_water->options().wind_accel_ms2[2] =
-            1.4 * std::cos(simulation_time * 3.7);
-        wind_water->step();
-      } else
-        simulation.step(dt);
+      try {
+        if (chimera_mode())
+          chimera_stats = chimera->step_window(dt);
+        else if (lbm_mode())
+          lbm_solver->step({0.8, 0.0, 0.0});
+        else if (wind_mode()) {
+          // Gentle 3D gust perturbation in y/z to seed Kelvin-Helmholtz eddies.
+          wind_water->options().wind_accel_ms2[1] =
+              0.4 * std::sin(simulation_time * 5.0);
+          wind_water->options().wind_accel_ms2[2] =
+              0.7 * std::cos(simulation_time * 3.7);
+          wind_water->step();
+        } else
+          simulation.step(dt);
+      } catch (const std::exception &) {
+        paused = true;
+        accumulator = 0;
+        break;
+      }
       step_ms = (GetTime() - start) * 1000;
       simulation_time += dt;
       accumulator -= dt;
