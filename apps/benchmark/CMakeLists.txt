@@ -1,0 +1,8 @@
+add_executable(flowspan_bench main.cpp)
+target_link_libraries(flowspan_bench PRIVATE sim_coupling flip_core lbm_core OpenMP::OpenMP_CXX)
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(flowspan_bench PRIVATE -Wall -Wextra -Wpedantic)
+    if(FLIP_NATIVE)
+        target_compile_options(flowspan_bench PRIVATE -march=native)
+    endif()
+endif()
