@@ -22,6 +22,8 @@ void transfer_component(Field3D &face, Field3D &weight,
   const int row = face.lattice.nx, plane = row * face.lattice.ny;
   const float h = face.lattice.spacing;
   const float origin_x = face.lattice.origin[0] / h;
+  const float origin_y = face.lattice.origin[1] / h;
+  const float origin_z = face.lattice.origin[2] / h;
   constexpr std::size_t block_size = 64;
   for (std::size_t first = 0; first < particles.size(); first += block_size) {
     const auto count = std::min(block_size, particles.size() - first);
@@ -36,9 +38,9 @@ void transfer_component(Field3D &face, Field3D &weight,
       const auto [ix, tx] = sim::clamped_axis(
           particles.x[first + i] / h - offset[0] - origin_x, face.lattice.nx);
       const auto [iy, ty] = sim::clamped_axis(
-          particles.y[first + i] / h - offset[1], face.lattice.ny);
+          particles.y[first + i] / h - offset[1] - origin_y, face.lattice.ny);
       const auto [iz, tz] = sim::clamped_axis(
-          particles.z[first + i] / h - offset[2], face.lattice.nz);
+          particles.z[first + i] / h - offset[2] - origin_z, face.lattice.nz);
       bases[i] = ix + row * iy + plane * iz;
       fractions_x[i] = tx;
       fractions_y[i] = ty;
@@ -80,15 +82,17 @@ void gather(const Particles &particles, std::vector<float> &velocity,
   const int row = current.lattice.nx, plane = row * current.lattice.ny;
   const float h = current.lattice.spacing;
   const float origin_x = current.lattice.origin[0] / h;
+  const float origin_y = current.lattice.origin[1] / h;
+  const float origin_z = current.lattice.origin[2] / h;
 #pragma omp parallel for simd if (particles.size() >= \
                                       parallel_particle_threshold)
   for (std::size_t index = 0; index < particles.size(); ++index) {
     const auto [i, x] = sim::clamped_axis(
         particles.x[index] / h - offsets[0] - origin_x, current.lattice.nx);
-    const auto [j, y] = sim::clamped_axis(particles.y[index] / h - offsets[1],
-                                          current.lattice.ny);
-    const auto [k, z] = sim::clamped_axis(particles.z[index] / h - offsets[2],
-                                          current.lattice.nz);
+    const auto [j, y] = sim::clamped_axis(
+        particles.y[index] / h - offsets[1] - origin_y, current.lattice.ny);
+    const auto [k, z] = sim::clamped_axis(
+        particles.z[index] / h - offsets[2] - origin_z, current.lattice.nz);
     const int offset = i + row * j + plane * k;
     const float change =
         sim::trilinear(blended.data(), offset, row, plane, x, y, z);
