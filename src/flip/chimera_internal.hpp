@@ -271,6 +271,10 @@ inline void run_chimera_substep(
     std::vector<BoundaryPressureBC> &dirichlet_scratch) {
   const auto &local_spec = all_specs[domain_index];
   auto &grid = sim.grid;
+  if (sim.particles.size() == 0) {
+    grid.clear();
+    return;
+  }
   const auto &lat = grid.cells;
   const int nx = lat.nx, ny = lat.ny, nz = lat.nz;
 

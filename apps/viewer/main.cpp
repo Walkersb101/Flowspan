@@ -190,44 +190,40 @@ void draw_lbm_field(const lbm::LbmSolver &solver, bool draw_obstacle,
 }
 
 std::unique_ptr<coupling::WindWaterfallSimulation> make_wind_water_scene() {
-  constexpr float h = 0.03125f;
+  constexpr float h = 0.0416667f;
   constexpr float outlet_pipe_tilt_rad = -std::numbers::pi_v<float> / 12.0f;
   constexpr float funnel_left_height_m = 0.28f;
-  const sim::Lattice3D main_cube(32, 32, 20, h);  // 1.0 x 1.0 x 0.625 m
-  // Adaptive 2:1 nested FLIP/APIC splash patch around the waterfall impact &
-  // funnel bottom, paired with the tilted Chimera outlet pipe.
-  auto water_domains = flip::make_nested_chimera_specs(
-      main_cube, {0.25f, 0.06f, 0.12f}, {0.90f, 0.45f, 0.50f}, 2, 1);
-  water_domains.push_back(flip::ChimeraDomainSpec{
-      sim::Lattice3D(16, 10, 10, h),
+  const sim::Lattice3D main_cube(24, 24, 16, h);  // 1.0 x 1.0 x 0.667 m
+  const flip::ChimeraDomainSpec outlet_pipe{
+      sim::Lattice3D(12, 8, 8, h),
       sim::RigidTransform3D::rotation_z(outlet_pipe_tilt_rad,
-                                        {0.95f, 0.02f, 0.15625f}),
+                                        {0.95f, 0.02f, 0.1667f}),
       1,
-  });
+  };
   const sim::ParticleSource source{
       {0.18f, 0.86f, 0.18f},
-      {0.12f, 0.08f, 0.26f},
-      {4, 3, 7},
+      {0.12f, 0.08f, 0.28f},
+      {4, 3, 6},
       {0.0f, -0.6f, 0.0f},
-      25000,
+      20000,
   };
-  const sim::ParticleSink sink{{0.35f, 0.0f, 0.0f}, {0.15f, 0.32f, 0.32f}};
+  const sim::ParticleSink sink{{0.35f, 0.0f, 0.0f}, {0.15f, 0.34f, 0.34f}};
   coupling::WindWaterOptions opts;
-  opts.lbm_substeps = 4;
-  opts.wind_accel_ms2 = {3.5, 0.0, 0.0};
-  opts.drag_coefficient = 1.6f;
+  opts.lbm_substeps = 3;
+  opts.wind_accel_ms2 = {3.2, 0.0, 0.0};
+  opts.drag_coefficient = 1.8f;
   opts.air_kinematic_viscosity_m2_s = 0.0015;
   opts.funnel_left_height_m = funnel_left_height_m;
   auto sim = std::make_unique<coupling::WindWaterfallSimulation>(
-      std::move(water_domains), source, sink, 0.006f, opts);
+      main_cube, outlet_pipe, source, sink, 0.007f, opts);
   for (std::size_t d = 0; d < sim->chimera().domain_count(); ++d) {
     auto &dom = sim->chimera().domain(static_cast<int>(d));
     dom.transfer_mode = flip::TransferMode::apic;
-    dom.vorticity_confinement = 3.0f;
+    dom.vorticity_confinement = 4.0f;
   }
   // Adaptive 2:1 nested LBM patch around the waterfall splash zone & funnel
-  // bottom for higher-resolution air eddies where water impacts and exits.
-  sim->add_air_refinement_region({0.25f, 0.06f, 0.12f}, {0.90f, 0.45f, 0.50f},
+  // bottom (48x48x32 effective air resolution where water impacts and exits).
+  sim->add_air_refinement_region({0.25f, 0.06f, 0.14f}, {0.90f, 0.46f, 0.52f},
                                  2, 1);
   return sim;
 }
