@@ -76,18 +76,19 @@ void apply_vorticity_confinement(MacGrid &grid, float dt, float strength) {
 #pragma omp parallel for if (run_parallel)
   for (int k = 1; k < nz - 1; ++k) {
     for (int j = 1; j < ny - 1; ++j) {
+      const std::size_t row_base = cells.index(0, j, k);
+#pragma omp simd
       for (int i = 1; i < nx - 1; ++i) {
-        const std::size_t idx = cells.index(i, j, k);
-        if (grid.cell_types[idx] != CellType::fluid) continue;
-        // Skip free-surface cells with air neighbors so zero air velocities
-        // do not create spurious vorticity sheets along the free surface.
-        if (grid.cell_types[idx - 1] != CellType::fluid ||
-            grid.cell_types[idx + 1] != CellType::fluid ||
-            grid.cell_types[idx - stride_y] != CellType::fluid ||
-            grid.cell_types[idx + stride_y] != CellType::fluid ||
-            grid.cell_types[idx - stride_z] != CellType::fluid ||
-            grid.cell_types[idx + stride_z] != CellType::fluid)
-          continue;
+        const std::size_t idx = row_base + static_cast<std::size_t>(i);
+        const bool interior_fluid =
+            (grid.cell_types[idx] == CellType::fluid) &
+            (grid.cell_types[idx - 1] == CellType::fluid) &
+            (grid.cell_types[idx + 1] == CellType::fluid) &
+            (grid.cell_types[idx - stride_y] == CellType::fluid) &
+            (grid.cell_types[idx + stride_y] == CellType::fluid) &
+            (grid.cell_types[idx - stride_z] == CellType::fluid) &
+            (grid.cell_types[idx + stride_z] == CellType::fluid);
+        const float mask = interior_fluid ? 1.0f : 0.0f;
 
         const float dw_dy = (wc[idx + stride_y] - wc[idx - stride_y]) * inv_2h;
         const float dv_dz = (vc[idx + stride_z] - vc[idx - stride_z]) * inv_2h;
@@ -96,9 +97,9 @@ void apply_vorticity_confinement(MacGrid &grid, float dt, float strength) {
         const float dv_dx = (vc[idx + 1] - vc[idx - 1]) * inv_2h;
         const float du_dy = (uc[idx + stride_y] - uc[idx - stride_y]) * inv_2h;
 
-        const float ox = dw_dy - dv_dz;
-        const float oy = du_dz - dw_dx;
-        const float oz = dv_dx - du_dy;
+        const float ox = (dw_dy - dv_dz) * mask;
+        const float oy = (du_dz - dw_dx) * mask;
+        const float oz = (dv_dx - du_dy) * mask;
         omega_x[idx] = ox;
         omega_y[idx] = oy;
         omega_z[idx] = oz;
@@ -117,18 +118,12 @@ void apply_vorticity_confinement(MacGrid &grid, float dt, float strength) {
 #pragma omp parallel for if (run_parallel)
   for (int k = 1; k < nz - 1; ++k) {
     for (int j = 1; j < ny - 1; ++j) {
+      const std::size_t row_base = cells.index(0, j, k);
+#pragma omp simd
       for (int i = 1; i < nx - 1; ++i) {
-        const std::size_t idx = cells.index(i, j, k);
-        if (grid.cell_types[idx] != CellType::fluid) continue;
-        // Skip free-surface cells with air neighbors so zero air velocities
-        // do not create spurious vorticity sheets along the free surface.
-        if (grid.cell_types[idx - 1] != CellType::fluid ||
-            grid.cell_types[idx + 1] != CellType::fluid ||
-            grid.cell_types[idx - stride_y] != CellType::fluid ||
-            grid.cell_types[idx + stride_y] != CellType::fluid ||
-            grid.cell_types[idx - stride_z] != CellType::fluid ||
-            grid.cell_types[idx + stride_z] != CellType::fluid)
-          continue;
+        const std::size_t idx = row_base + static_cast<std::size_t>(i);
+        const float mask =
+            (grid.cell_types[idx] == CellType::fluid) ? 1.0f : 0.0f;
 
         const float eta_x = (omega_mag[idx + 1] - omega_mag[idx - 1]) * inv_2h;
         const float eta_y =
@@ -147,9 +142,9 @@ void apply_vorticity_confinement(MacGrid &grid, float dt, float strength) {
         const float oy = omega_y[idx];
         const float oz = omega_z[idx];
 
-        fx[idx] = scale * (ny_dir * oz - nz_dir * oy);
-        fy[idx] = scale * (nz_dir * ox - nx_dir * oz);
-        fz[idx] = scale * (nx_dir * oy - ny_dir * ox);
+        fx[idx] = scale * (ny_dir * oz - nz_dir * oy) * mask;
+        fy[idx] = scale * (nz_dir * ox - nx_dir * oz) * mask;
+        fz[idx] = scale * (nx_dir * oy - ny_dir * ox) * mask;
       }
     }
   }

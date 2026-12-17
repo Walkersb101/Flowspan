@@ -235,22 +235,26 @@ void Simulation::collide_with_box(std::array<float, 3> box_min,
   const float high_y = box_max[1] - wall_margin;
   const float low_z = box_min[2] + wall_margin;
   const float high_z = box_max[2] - wall_margin;
-  const auto collide = [](float &position, float &velocity, float low,
-                          float high) {
-    if (position < low) {
-      position = low;
-      velocity = std::abs(velocity) * bounce;
-    } else if (position > high) {
-      position = high;
-      velocity = -std::abs(velocity) * bounce;
-    }
-  };
   const auto count = particles.size();
+  float *__restrict px = particles.x.data();
+  float *__restrict py = particles.y.data();
+  float *__restrict pz = particles.z.data();
+  float *__restrict vx = particles.vx.data();
+  float *__restrict vy = particles.vy.data();
+  float *__restrict vz = particles.vz.data();
 #pragma omp parallel for simd if (count >= parallel_particle_threshold)
   for (std::size_t i = 0; i < count; ++i) {
-    collide(particles.x[i], particles.vx[i], low_x, high_x);
-    collide(particles.y[i], particles.vy[i], low_y, high_y);
-    collide(particles.z[i], particles.vz[i], low_z, high_z);
+    const float x = px[i], y = py[i], z = pz[i];
+    const float u = vx[i], v = vy[i], w = vz[i];
+    px[i] = x < low_x ? low_x : (x > high_x ? high_x : x);
+    vx[i] = x < low_x ? std::abs(u) * bounce
+                      : (x > high_x ? -std::abs(u) * bounce : u);
+    py[i] = y < low_y ? low_y : (y > high_y ? high_y : y);
+    vy[i] = y < low_y ? std::abs(v) * bounce
+                      : (y > high_y ? -std::abs(v) * bounce : v);
+    pz[i] = z < low_z ? low_z : (z > high_z ? high_z : z);
+    vz[i] = z < low_z ? std::abs(w) * bounce
+                      : (z > high_z ? -std::abs(w) * bounce : w);
   }
 }
 
