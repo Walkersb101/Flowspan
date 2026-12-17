@@ -7,6 +7,10 @@
 #include "sim/lattice.hpp"
 #include "sim/particles.hpp"
 
+namespace coupling {
+class WindWaterSimulation;
+}
+
 namespace flip {
 
 using sim::Field3D;
@@ -93,6 +97,7 @@ class Simulation {
   friend class MultirateSimulation;
   friend class ChimeraSimulation;
   friend class ChimeraPeer;
+  friend class coupling::WindWaterSimulation;
   explicit Simulation(sim::Lattice3D geometry) : grid(geometry) {}
   Scenario initial;
   void scatter_particles(const Particles &samples);

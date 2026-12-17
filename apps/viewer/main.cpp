@@ -11,6 +11,7 @@
 #include <numbers>
 #include <ranges>
 
+#include "coupling/wind_water.hpp"
 #include "flip/chimera.hpp"
 #include "flip/simulation.hpp"
 #include "lbm/solver.hpp"
@@ -174,15 +175,31 @@ void draw_lbm_field(const lbm::LbmSolver &solver) {
   rlEnd();
 }
 
+std::unique_ptr<coupling::WindWaterSimulation> make_wind_water_scene() {
+  constexpr float h = 0.05f;
+  coupling::WindWaterOptions opts;
+  opts.lbm_substeps = 4;
+  opts.wind_accel_ms2 = {3.0, 0.0, 0.0};
+  opts.drag_coefficient = 0.6f;
+  auto sim = std::make_unique<coupling::WindWaterSimulation>(
+      sim::Lattice3D(24, 12, 10, h), 0.008f, opts);
+  sim->seed_water_block({0.0f, 0.0f, 0.0f}, {1.20f, 0.20f, 0.50f}, {36, 8, 16});
+  sim->seed_water_block({0.05f, 0.20f, 0.05f}, {0.30f, 0.20f, 0.40f},
+                        {10, 8, 12});
+  return sim;
+}
+
 }  // namespace
 
 int main(int argc, char **argv) {
   const bool smoke = argc == 2 && std::strcmp(argv[1], "--smoke") == 0;
   int scene_mode = (argc == 2 && std::strcmp(argv[1], "--chimera") == 0) ? 1
                    : (argc == 2 && std::strcmp(argv[1], "--lbm") == 0)   ? 3
+                   : (argc == 2 && std::strcmp(argv[1], "--wind") == 0)  ? 4
                                                                          : 0;
   auto chimera_mode = [&] { return scene_mode == 1 || scene_mode == 2; };
   auto lbm_mode = [&] { return scene_mode == 3; };
+  auto wind_mode = [&] { return scene_mode == 4; };
   SetConfigFlags(FLAG_WINDOW_RESIZABLE | FLAG_MSAA_4X_HINT);
   InitWindow(1280, 800, "Flowspan | CPU simulation sandbox");
   if (!IsWindowReady()) return 1;
@@ -192,20 +209,27 @@ int main(int argc, char **argv) {
   flip::Simulation simulation;
   auto chimera = chimera_mode() ? make_chimera_scene(scene_mode == 2) : nullptr;
   auto lbm_solver = lbm_mode() ? make_lbm_wind_tunnel() : nullptr;
+  auto wind_water = wind_mode() ? make_wind_water_scene() : nullptr;
   flip::ChimeraWindowStats chimera_stats;
   auto draft = simulation.scenario();
   bool preview = false;
   Camera3D camera{{2, 1.5f, 2},
                   chimera_mode() ? Vector3{1.1f, 0.45f, 0.2f}
                   : lbm_mode()   ? Vector3{0.8f, 0.3f, 0.3f}
+                  : wind_mode()  ? Vector3{0.6f, 0.3f, 0.25f}
                                  : Vector3{0.5f, 0.5f, 0.5f},
                   {0, 1, 0},
                   45,
                   CAMERA_PERSPECTIVE};
-  float yaw = chimera_mode() || lbm_mode() ? 0.25f : 0.8f;
-  float pitch = chimera_mode() || lbm_mode() ? 0.22f : 0.4f;
-  float distance = chimera_mode() ? 3.2f : lbm_mode() ? 2.4f : 2.5f;
-  float dt = chimera_mode() ? 0.01f : lbm_mode() ? 0.002f : 1.0f / 120.0f;
+  float yaw = chimera_mode() || lbm_mode() || wind_mode() ? 0.25f : 0.8f;
+  float pitch = chimera_mode() || lbm_mode() || wind_mode() ? 0.22f : 0.4f;
+  float distance = chimera_mode()                ? 3.2f
+                   : (lbm_mode() || wind_mode()) ? 2.4f
+                                                 : 2.5f;
+  float dt = chimera_mode() ? 0.01f
+             : lbm_mode()   ? 0.002f
+             : wind_mode()  ? 0.008f
+                            : 1.0f / 120.0f;
   double accumulator = 0.0, simulation_time = 0.0, step_ms = 0.0;
   bool paused = !smoke, show_grid = true;
   bool show_demo = false;
@@ -231,8 +255,9 @@ int main(int argc, char **argv) {
                      ImGuiWindowFlags_AlwaysAutoResize)) {
       const char *modes[] = {"Single FLIP (32^3)", "Chimera 45 deg Ramp (2:1)",
                              "Chimera 3-Domain Half-Pipe",
-                             "LBM Air Wind Tunnel (D3Q19)"};
-      if (ImGui::Combo("Mode", &scene_mode, modes, 4)) {
+                             "LBM Air Wind Tunnel (D3Q19)",
+                             "Wind over Water (LBM + FLIP)"};
+      if (ImGui::Combo("Mode", &scene_mode, modes, 5)) {
         paused = true;
         simulation_time = accumulator = step_ms = 0;
         if (chimera_mode()) {
@@ -252,6 +277,14 @@ int main(int argc, char **argv) {
           pitch = 0.22f;
           distance = 2.4f;
           dt = 0.002f;
+        } else if (wind_mode()) {
+          wind_water = make_wind_water_scene();
+          camera.target = {0.6f, 0.3f, 0.25f};
+          yaw = 0.25f;
+          pitch = 0.22f;
+          distance = 2.4f;
+          dt = 0.008f;
+          particle_radius = 0.01f;
         } else {
           simulation.reset();
           camera.target = {0.5f, 0.5f, 0.5f};
@@ -265,6 +298,7 @@ int main(int argc, char **argv) {
       ImGui::Text("%s | %zu %s", paused ? "Paused" : "Running",
                   chimera_mode() ? chimera->total_particles()
                   : lbm_mode()   ? lbm_solver->diagnostics().fluid_cells
+                  : wind_mode()  ? wind_water->water().particles.size()
                                  : simulation.particles.size(),
                   lbm_mode() ? "fluid cells" : "particles");
       ImGui::Text("t = %.2f s | %.3f ms/step", simulation_time, step_ms);
@@ -276,7 +310,7 @@ int main(int argc, char **argv) {
       ImGui::SameLine();
       if (ImGui::Button("Reset")) reset = true;
       ImGui::Separator();
-      if (!chimera_mode() && !lbm_mode()) {
+      if (!chimera_mode() && !lbm_mode() && !wind_mode()) {
         preview = ImGui::CollapsingHeader("Scenario editor");
         if (preview) {
           ImGui::TextUnformatted("Block coordinates (X, Y, Z)");
@@ -346,6 +380,13 @@ int main(int argc, char **argv) {
                       d.max_speed_lb * std::sqrt(3.0));
           ImGui::Text("Total mass (lb): %.2f", d.total_mass_lb);
           ImGui::Text("KE (lb): %.4e", d.kinetic_energy_lb);
+        } else if (wind_mode()) {
+          const auto d = wind_water->diagnostics();
+          ImGui::Text("Water max speed: %.3f m/s | div=%.1e",
+                      d.max_water_speed_ms, d.max_water_divergence);
+          ImGui::Text("Water mean vx: %.3f m/s", d.mean_water_vx_ms);
+          ImGui::Text("Air max speed: %.3f m/s (Ma=%.3f)", d.max_air_speed_ms,
+                      d.max_air_mach);
         } else {
           const auto diagnostics = simulation.diagnostics();
           ImGui::Text("Max particle speed: %.4f units/s",
@@ -380,6 +421,8 @@ int main(int argc, char **argv) {
         chimera_stats = {};
       } else if (lbm_mode()) {
         lbm_solver = make_lbm_wind_tunnel();
+      } else if (wind_mode()) {
+        wind_water = make_wind_water_scene();
       } else {
         simulation.reset();
       }
@@ -402,13 +445,17 @@ int main(int argc, char **argv) {
     if (!paused) accumulator += std::min(GetFrameTime(), 0.1f);
     if (single_step) accumulator = dt;
     int substeps = 0;
-    const int max_substeps = chimera_mode() ? 1 : lbm_mode() ? 4 : 8;
+    const int max_substeps = chimera_mode() || wind_mode() ? 1
+                             : lbm_mode()                  ? 4
+                                                           : 8;
     while (accumulator >= dt && substeps < max_substeps) {
       const double start = GetTime();
       if (chimera_mode())
         chimera_stats = chimera->step_window(dt);
       else if (lbm_mode())
         lbm_solver->step({0.8, 0.0, 0.0});
+      else if (wind_mode())
+        wind_water->step();
       else
         simulation.step(dt);
       step_ms = (GetTime() - start) * 1000;
@@ -452,6 +499,10 @@ int main(int argc, char **argv) {
       }
     } else if (lbm_mode()) {
       draw_lbm_field(*lbm_solver);
+    } else if (wind_mode()) {
+      draw_lbm_field(wind_water->air());
+      draw_particles(wind_water->water().particles, particle_radius,
+                     {75, 190, 245, 255});
     } else {
       DrawCubeWires({0.5f, 0.5f, 0.5f}, 1, 1, 1, {100, 115, 135, 255});
       draw_particles(simulation.particles, particle_radius);

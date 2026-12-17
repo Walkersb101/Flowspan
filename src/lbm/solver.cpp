@@ -86,6 +86,43 @@ void LbmSolver::set_fluid(int i, int j, int k) {
   wall_ux_[idx] = wall_uy_[idx] = wall_uz_[idx] = 0.0;
 }
 
+void LbmSolver::refill_fluid_cell(int i, int j, int k,
+                                  std::array<double, 3> fallback_velocity_ms) {
+  const auto idx = lattice_.index(i, j, k);
+  if (states_[idx] == CellState::fluid) return;
+  const int nx = lattice_.nx, ny = lattice_.ny, nz = lattice_.nz;
+  double rho_sum = 0.0;
+  std::array<double, 3> u_sum{0.0, 0.0, 0.0};
+  int count = 0;
+  for (std::size_t q = 1; q < d3q19_directions; ++q) {
+    const int ni = wrap_index(i + d3q19_c[q][0], nx);
+    const int nj = wrap_index(j + d3q19_c[q][1], ny);
+    const int nk = wrap_index(k + d3q19_c[q][2], nz);
+    const auto n_idx = lattice_.index(ni, nj, nk);
+    if (states_[n_idx] != CellState::fluid) continue;
+    rho_sum += rho_[n_idx];
+    u_sum[0] += ux_[n_idx];
+    u_sum[1] += uy_[n_idx];
+    u_sum[2] += uz_[n_idx];
+    ++count;
+  }
+  const double rho_init = count > 0 ? rho_sum / double(count) : 1.0;
+  const std::array<double, 3> u_init =
+      count > 0 ? std::array<double, 3>{u_sum[0] / double(count),
+                                        u_sum[1] / double(count),
+                                        u_sum[2] / double(count)}
+                : units_.to_lattice_velocity(fallback_velocity_ms);
+  states_[idx] = CellState::fluid;
+  wall_ux_[idx] = wall_uy_[idx] = wall_uz_[idx] = 0.0;
+  rho_[idx] = rho_init;
+  ux_[idx] = u_init[0];
+  uy_[idx] = u_init[1];
+  uz_[idx] = u_init[2];
+  const std::size_t n = lattice_.size();
+  for (std::size_t q = 0; q < d3q19_directions; ++q)
+    f_[q * n + idx] = d3q19_equilibrium(q, rho_init, u_init);
+}
+
 void LbmSolver::step(std::array<double, 3> body_accel_ms2) {
   const int nx = lattice_.nx;
   const int ny = lattice_.ny;

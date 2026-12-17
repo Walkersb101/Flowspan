@@ -1,0 +1,10 @@
+add_library(sim_coupling
+    wind_water.cpp
+)
+target_link_libraries(sim_coupling PUBLIC flip_core lbm_core)
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(sim_coupling PRIVATE -Wall -Wextra -Wpedantic)
+    if(FLIP_NATIVE)
+        target_compile_options(sim_coupling PRIVATE -march=native)
+    endif()
+endif()

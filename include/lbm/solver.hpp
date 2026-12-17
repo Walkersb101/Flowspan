@@ -73,6 +73,12 @@ class LbmSolver {
   void set_solid(int i, int j, int k,
                  std::array<double, 3> wall_velocity_ms = {0.0, 0.0, 0.0});
   void set_fluid(int i, int j, int k);
+  // Transitions a solid cell back to fluid and initializes its populations
+  // from neighboring fluid cells (or fallback velocity) to avoid pressure
+  // spikes when a moving boundary recedes.
+  void refill_fluid_cell(int i, int j, int k,
+                         std::array<double, 3> fallback_velocity_ms = {0, 0,
+                                                                       0});
 
   // Advances one LBM timestep (collision + streaming + bounce-back) with an
   // optional uniform physical body acceleration (m/s^2).
