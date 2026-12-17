@@ -82,6 +82,42 @@ struct RigidTransform3D {
     };
   }
 
+  // Transforms a 3x3 rank-2 velocity-gradient tensor C from local frame to
+  // world frame: C_world = R * C_local * R^T.
+  std::array<std::array<float, 3>, 3> tensor_to_world(
+      const std::array<std::array<float, 3>, 3> &local) const {
+    std::array<std::array<float, 3>, 3> temp{};
+    for (int i = 0; i < 3; ++i)
+      for (int j = 0; j < 3; ++j)
+        temp[i][j] = rotation[i][0] * local[0][j] +
+                     rotation[i][1] * local[1][j] +
+                     rotation[i][2] * local[2][j];
+    std::array<std::array<float, 3>, 3> world{};
+    for (int i = 0; i < 3; ++i)
+      for (int j = 0; j < 3; ++j)
+        world[i][j] = temp[i][0] * rotation[j][0] +
+                      temp[i][1] * rotation[j][1] + temp[i][2] * rotation[j][2];
+    return world;
+  }
+
+  // Transforms a 3x3 rank-2 velocity-gradient tensor C from world frame to
+  // local frame: C_local = R^T * C_world * R.
+  std::array<std::array<float, 3>, 3> tensor_to_local(
+      const std::array<std::array<float, 3>, 3> &world) const {
+    std::array<std::array<float, 3>, 3> temp{};
+    for (int i = 0; i < 3; ++i)
+      for (int j = 0; j < 3; ++j)
+        temp[i][j] = rotation[0][i] * world[0][j] +
+                     rotation[1][i] * world[1][j] +
+                     rotation[2][i] * world[2][j];
+    std::array<std::array<float, 3>, 3> local{};
+    for (int i = 0; i < 3; ++i)
+      for (int j = 0; j < 3; ++j)
+        local[i][j] = temp[i][0] * rotation[0][j] +
+                      temp[i][1] * rotation[1][j] + temp[i][2] * rotation[2][j];
+    return local;
+  }
+
  private:
   void validate() const {
     for (float coordinate : origin)

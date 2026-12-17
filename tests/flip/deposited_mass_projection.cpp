@@ -43,6 +43,7 @@ TEST_CASE("Deposited-mass projection does not amplify frozen marker energy",
   flip::Simulation sim;
   // A sparse free surface with uneven face support. Uniform projection
   // increases marker energy by 2.2% in this force-free configuration.
+  sim.particles.clear();
   sim.particles.x = {0.53f, 0.53f, 0.50f, 0.51f};
   sim.particles.y = {0.54f, 0.52f, 0.50f, 0.47f};
   sim.particles.z = {0.50f, 0.48f, 0.54f, 0.54f};

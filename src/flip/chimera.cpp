@@ -20,6 +20,7 @@ ChimeraSimulation::ChimeraSimulation(std::vector<ChimeraDomainSpec> specs,
       throw std::invalid_argument("Substeps per window must be positive");
     domains_.push_back(
         std::unique_ptr<Simulation>(new Simulation(spec.lattice)));
+    domains_.back()->transfer_mode = options_.transfer_mode;
     domains_.back()->flip_ratio = options_.flip_ratio;
   }
   if (options_.max_iterations <= 0)
@@ -147,21 +148,30 @@ std::vector<std::size_t> ChimeraSimulation::handoff_markers(
     return fallback_domain;
   };
 
-  const auto route_marker = [&](int dst_domain, std::array<float, 3> world_pos,
-                                std::array<float, 3> world_vel) {
-    const auto &lat = specs_[dst_domain].lattice;
-    const float eps = chimera_detail::handoff_clamp_epsilon_cells * lat.spacing;
-    auto local_p = specs_[dst_domain].transform.point_to_local(world_pos);
-    local_p[0] = std::clamp(local_p[0], lat.origin[0] + eps,
-                            lat.origin[0] + lat.nx * lat.spacing - eps);
-    local_p[1] = std::clamp(local_p[1], lat.origin[1] + eps,
-                            lat.origin[1] + lat.ny * lat.spacing - eps);
-    local_p[2] = std::clamp(local_p[2], lat.origin[2] + eps,
-                            lat.origin[2] + lat.nz * lat.spacing - eps);
-    const auto vel_p = specs_[dst_domain].transform.vector_to_local(world_vel);
-    chimera_detail::append_particle(incoming[dst_domain], local_p, vel_p);
-    ++received[dst_domain];
-  };
+  const auto route_marker =
+      [&](int dst_domain, std::array<float, 3> world_pos,
+          std::array<float, 3> world_vel,
+          const std::array<std::array<float, 3>, 3> &world_affine) {
+        const auto &lat = specs_[dst_domain].lattice;
+        const float eps =
+            chimera_detail::handoff_clamp_epsilon_cells * lat.spacing;
+        auto local_p = specs_[dst_domain].transform.point_to_local(world_pos);
+        local_p[0] = std::clamp(local_p[0], lat.origin[0] + eps,
+                                lat.origin[0] + lat.nx * lat.spacing - eps);
+        local_p[1] = std::clamp(local_p[1], lat.origin[1] + eps,
+                                lat.origin[1] + lat.ny * lat.spacing - eps);
+        local_p[2] = std::clamp(local_p[2], lat.origin[2] + eps,
+                                lat.origin[2] + lat.nz * lat.spacing - eps);
+        const auto vel_p =
+            specs_[dst_domain].transform.vector_to_local(world_vel);
+        // Rotate affine velocity-gradient tensor into destination local frame:
+        // C_dst = R_dst^T * C_world * R_dst.
+        const auto affine_p =
+            specs_[dst_domain].transform.tensor_to_local(world_affine);
+        chimera_detail::append_particle(incoming[dst_domain], local_p, vel_p,
+                                        affine_p);
+        ++received[dst_domain];
+      };
 
   // Route particles that exited each domain during its substeps.
   for (std::size_t d = 0; d < count; ++d) {
@@ -170,10 +180,12 @@ std::vector<std::size_t> ChimeraSimulation::handoff_markers(
       const std::array<float, 3> local_d{exited.x[p], exited.y[p], exited.z[p]};
       const std::array<float, 3> vel_d{exited.vx[p], exited.vy[p],
                                        exited.vz[p]};
+      const auto affine_d = chimera_detail::particle_affine(exited, p);
       const auto world_pos = specs_[d].transform.point_to_world(local_d);
       const auto world_vel = specs_[d].transform.vector_to_world(vel_d);
+      const auto world_affine = specs_[d].transform.tensor_to_world(affine_d);
       const int owner = find_owner(world_pos, static_cast<int>(d));
-      route_marker(owner, world_pos, world_vel);
+      route_marker(owner, world_pos, world_vel, world_affine);
     }
   }
 
@@ -184,13 +196,15 @@ std::vector<std::size_t> ChimeraSimulation::handoff_markers(
     for (std::size_t p = 0; p < src.size(); ++p) {
       const std::array<float, 3> lp{src.x[p], src.y[p], src.z[p]};
       const std::array<float, 3> lv{src.vx[p], src.vy[p], src.vz[p]};
+      const auto la = chimera_detail::particle_affine(src, p);
       const auto wp = specs_[d].transform.point_to_world(lp);
       const int owner = find_owner(wp, static_cast<int>(d));
       if (owner != static_cast<int>(d)) {
-        route_marker(owner, wp, specs_[d].transform.vector_to_world(lv));
+        route_marker(owner, wp, specs_[d].transform.vector_to_world(lv),
+                     specs_[d].transform.tensor_to_world(la));
         continue;
       }
-      chimera_detail::append_particle(kept, lp, lv);
+      chimera_detail::append_particle(kept, lp, lv, la);
     }
     src = std::move(kept);
   }
@@ -200,7 +214,8 @@ std::vector<std::size_t> ChimeraSimulation::handoff_markers(
     const auto &add = incoming[d];
     for (std::size_t p = 0; p < add.size(); ++p)
       chimera_detail::append_particle(dst, {add.x[p], add.y[p], add.z[p]},
-                                      {add.vx[p], add.vy[p], add.vz[p]});
+                                      {add.vx[p], add.vy[p], add.vz[p]},
+                                      chimera_detail::particle_affine(add, p));
   }
   return received;
 }

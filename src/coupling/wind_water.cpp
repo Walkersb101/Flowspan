@@ -116,6 +116,9 @@ void WindWaterSimulation::seed_water_block(std::array<float, 3> origin,
         p.vx.push_back(velocity[0]);
         p.vy.push_back(velocity[1]);
         p.vz.push_back(velocity[2]);
+        for (auto *affine : {&p.c_ux, &p.c_uy, &p.c_uz, &p.c_vx, &p.c_vy,
+                             &p.c_vz, &p.c_wx, &p.c_wy, &p.c_wz})
+          affine->push_back(0.0f);
       }
     }
   }

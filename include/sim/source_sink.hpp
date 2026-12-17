@@ -49,6 +49,10 @@ inline std::size_t emit_particles(Particles &particles,
         particles.vx.push_back(source.velocity[0]);
         particles.vy.push_back(source.velocity[1]);
         particles.vz.push_back(source.velocity[2]);
+        for (auto *affine : {&particles.c_ux, &particles.c_uy, &particles.c_uz,
+                             &particles.c_vx, &particles.c_vy, &particles.c_vz,
+                             &particles.c_wx, &particles.c_wy, &particles.c_wz})
+          affine->push_back(0.0f);
       }
     }
   }
@@ -74,6 +78,17 @@ inline std::size_t drain_particles(Particles &particles,
       particles.vx[write] = particles.vx[read];
       particles.vy[write] = particles.vy[read];
       particles.vz[write] = particles.vz[read];
+      if (!particles.c_ux.empty()) {
+        particles.c_ux[write] = particles.c_ux[read];
+        particles.c_uy[write] = particles.c_uy[read];
+        particles.c_uz[write] = particles.c_uz[read];
+        particles.c_vx[write] = particles.c_vx[read];
+        particles.c_vy[write] = particles.c_vy[read];
+        particles.c_vz[write] = particles.c_vz[read];
+        particles.c_wx[write] = particles.c_wx[read];
+        particles.c_wy[write] = particles.c_wy[read];
+        particles.c_wz[write] = particles.c_wz[read];
+      }
     }
     ++write;
   }

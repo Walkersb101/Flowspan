@@ -1,4 +1,5 @@
 target_sources(flip_tests PRIVATE
+    apic.cpp
     chimera.cpp
     deposited_mass_projection.cpp
     diagnostics.cpp

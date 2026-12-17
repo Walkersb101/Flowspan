@@ -64,6 +64,7 @@ ChimeraPeer::ChimeraPeer(int rank, std::vector<ChimeraDomainSpec> all_specs,
   if (!std::isfinite(options_.relaxation) || options_.relaxation <= 0.0f ||
       options_.relaxation > 1.0f)
     throw std::invalid_argument("Relaxation must be in (0, 1]");
+  sim_.transfer_mode = options_.transfer_mode;
   sim_.flip_ratio = options_.flip_ratio;
   build_static_overlap();
 }
@@ -304,12 +305,18 @@ ChimeraPeerWindowStats ChimeraPeer::step_window(float window_dt) {
 
   // Partition outgoing markers by destination rank.
   std::vector<std::vector<float>> outgoing_by_rank(all_specs_.size());
-  const auto pack_to = [&](int dst_rank, std::array<float, 3> world_pos,
-                           std::array<float, 3> world_vel) {
-    auto &buf = outgoing_by_rank[dst_rank];
-    buf.insert(buf.end(), {world_pos[0], world_pos[1], world_pos[2],
-                           world_vel[0], world_vel[1], world_vel[2]});
-  };
+  const auto pack_to =
+      [&](int dst_rank, std::array<float, 3> world_pos,
+          std::array<float, 3> world_vel,
+          const std::array<std::array<float, 3>, 3> &world_affine) {
+        auto &buf = outgoing_by_rank[dst_rank];
+        buf.insert(buf.end(),
+                   {world_pos[0], world_pos[1], world_pos[2], world_vel[0],
+                    world_vel[1], world_vel[2], world_affine[0][0],
+                    world_affine[0][1], world_affine[0][2], world_affine[1][0],
+                    world_affine[1][1], world_affine[1][2], world_affine[2][0],
+                    world_affine[2][1], world_affine[2][2]});
+      };
 
   const auto &lat = all_specs_[rank_].lattice;
   const float eps = chimera_detail::handoff_clamp_epsilon_cells * lat.spacing;
@@ -319,11 +326,12 @@ ChimeraPeerWindowStats ChimeraPeer::step_window(float window_dt) {
     const std::array<float, 3> lv{exited_to_partner.vx[p],
                                   exited_to_partner.vy[p],
                                   exited_to_partner.vz[p]};
+    const auto la = chimera_detail::particle_affine(exited_to_partner, p);
     const auto wp = all_specs_[rank_].transform.point_to_world(lp);
     const auto wv = all_specs_[rank_].transform.vector_to_world(lv);
     const int dst = owner_of_world_point(wp);
     if (dst >= 0 && dst != rank_) {
-      pack_to(dst, wp, wv);
+      pack_to(dst, wp, wv, all_specs_[rank_].transform.tensor_to_world(la));
     } else {
       lp[0] = std::clamp(lp[0], lat.origin[0] + eps,
                          lat.origin[0] + lat.nx * lat.spacing - eps);
@@ -331,7 +339,7 @@ ChimeraPeerWindowStats ChimeraPeer::step_window(float window_dt) {
                          lat.origin[1] + lat.ny * lat.spacing - eps);
       lp[2] = std::clamp(lp[2], lat.origin[2] + eps,
                          lat.origin[2] + lat.nz * lat.spacing - eps);
-      chimera_detail::append_particle(sim_.particles, lp, lv);
+      chimera_detail::append_particle(sim_.particles, lp, lv, la);
     }
   }
 
@@ -341,13 +349,15 @@ ChimeraPeerWindowStats ChimeraPeer::step_window(float window_dt) {
                                   sim_.particles.z[p]};
     const std::array<float, 3> lv{sim_.particles.vx[p], sim_.particles.vy[p],
                                   sim_.particles.vz[p]};
+    const auto la = chimera_detail::particle_affine(sim_.particles, p);
     const auto wp = all_specs_[rank_].transform.point_to_world(lp);
     const int dst = owner_of_world_point(wp);
     if (dst >= 0 && dst != rank_) {
-      pack_to(dst, wp, all_specs_[rank_].transform.vector_to_world(lv));
+      pack_to(dst, wp, all_specs_[rank_].transform.vector_to_world(lv),
+              all_specs_[rank_].transform.tensor_to_world(la));
       continue;
     }
-    chimera_detail::append_particle(kept, lp, lv);
+    chimera_detail::append_particle(kept, lp, lv, la);
   }
   sim_.particles = std::move(kept);
 
@@ -376,6 +386,17 @@ ChimeraPeerWindowStats ChimeraPeer::step_window(float window_dt) {
       const std::array<float, 3> wv{incoming_markers[base + 3],
                                     incoming_markers[base + 4],
                                     incoming_markers[base + 5]};
+      const std::array<std::array<float, 3>, 3> wa{
+          std::array<float, 3>{incoming_markers[base + 6],
+                               incoming_markers[base + 7],
+                               incoming_markers[base + 8]},
+          std::array<float, 3>{incoming_markers[base + 9],
+                               incoming_markers[base + 10],
+                               incoming_markers[base + 11]},
+          std::array<float, 3>{incoming_markers[base + 12],
+                               incoming_markers[base + 13],
+                               incoming_markers[base + 14]},
+      };
       auto lp = all_specs_[rank_].transform.point_to_local(wp);
       lp[0] = std::clamp(lp[0], lat.origin[0] + eps,
                          lat.origin[0] + lat.nx * lat.spacing - eps);
@@ -384,7 +405,8 @@ ChimeraPeerWindowStats ChimeraPeer::step_window(float window_dt) {
       lp[2] = std::clamp(lp[2], lat.origin[2] + eps,
                          lat.origin[2] + lat.nz * lat.spacing - eps);
       const auto lv = all_specs_[rank_].transform.vector_to_local(wv);
-      chimera_detail::append_particle(sim_.particles, lp, lv);
+      const auto la = all_specs_[rank_].transform.tensor_to_local(wa);
+      chimera_detail::append_particle(sim_.particles, lp, lv, la);
     }
   }
 

@@ -100,6 +100,10 @@ void Simulation::reset(const Scenario &scenario) {
   std::ranges::fill(particles.vx, initial.velocity[0]);
   std::ranges::fill(particles.vy, initial.velocity[1]);
   std::ranges::fill(particles.vz, initial.velocity[2]);
+  for (auto *affine : {&particles.c_ux, &particles.c_uy, &particles.c_uz,
+                       &particles.c_vx, &particles.c_vy, &particles.c_vz,
+                       &particles.c_wx, &particles.c_wy, &particles.c_wz})
+    std::ranges::fill(*affine, 0.0f);
   grid.clear();
   timings = {};
 }

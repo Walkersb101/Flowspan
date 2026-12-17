@@ -19,8 +19,9 @@ inline constexpr double faces_per_cell = 6.0;
 // Fractional cell margin keeping handed-off markers strictly inside the
 // receiving domain box.
 inline constexpr float handoff_clamp_epsilon_cells = 1e-4f;
-// Packed world-space marker payload: {x, y, z, vx, vy, vz}.
-inline constexpr std::size_t marker_packet_floats = 6;
+// Packed world-space marker payload: {x, y, z, vx, vy, vz, c_u[0..2],
+// c_v[0..2], c_w[0..2]}.
+inline constexpr std::size_t marker_packet_floats = 15;
 // Convergence reduction payload: {max_velocity_change, max_pressure_jump}.
 inline constexpr std::size_t convergence_metric_count = 2;
 
@@ -82,14 +83,37 @@ inline std::array<float, 3> face_offset(int axis) {
   return sim::StaggeredFaces::z_offset;
 }
 
-inline void append_particle(Particles &particles, std::array<float, 3> pos,
-                            std::array<float, 3> vel) {
+inline std::array<std::array<float, 3>, 3> particle_affine(
+    const Particles &particles, std::size_t index) {
+  if (particles.c_ux.empty()) return {};
+  return {
+      std::array<float, 3>{particles.c_ux[index], particles.c_uy[index],
+                           particles.c_uz[index]},
+      std::array<float, 3>{particles.c_vx[index], particles.c_vy[index],
+                           particles.c_vz[index]},
+      std::array<float, 3>{particles.c_wx[index], particles.c_wy[index],
+                           particles.c_wz[index]},
+  };
+}
+
+inline void append_particle(
+    Particles &particles, std::array<float, 3> pos, std::array<float, 3> vel,
+    const std::array<std::array<float, 3>, 3> &affine = {}) {
   particles.x.push_back(pos[0]);
   particles.y.push_back(pos[1]);
   particles.z.push_back(pos[2]);
   particles.vx.push_back(vel[0]);
   particles.vy.push_back(vel[1]);
   particles.vz.push_back(vel[2]);
+  particles.c_ux.push_back(affine[0][0]);
+  particles.c_uy.push_back(affine[0][1]);
+  particles.c_uz.push_back(affine[0][2]);
+  particles.c_vx.push_back(affine[1][0]);
+  particles.c_vy.push_back(affine[1][1]);
+  particles.c_vz.push_back(affine[1][2]);
+  particles.c_wx.push_back(affine[2][0]);
+  particles.c_wy.push_back(affine[2][1]);
+  particles.c_wz.push_back(affine[2][2]);
 }
 
 inline bool inside_box(const ChimeraDomainSpec &spec,
@@ -298,18 +322,19 @@ inline void run_chimera_substep(
                              sim.particles.z[p]};
     std::array<float, 3> vel{sim.particles.vx[p], sim.particles.vy[p],
                              sim.particles.vz[p]};
+    const auto affine = particle_affine(sim.particles, p);
     const auto world_pos = local_spec.transform.point_to_world(pos);
     bool in_partner = false;
-    for (int p = 0; p < static_cast<int>(all_specs.size()); ++p) {
-      if (p == domain_index) continue;
-      if (inside_box(all_specs[p],
-                     all_specs[p].transform.point_to_local(world_pos))) {
+    for (int d = 0; d < static_cast<int>(all_specs.size()); ++d) {
+      if (d == domain_index) continue;
+      if (inside_box(all_specs[d],
+                     all_specs[d].transform.point_to_local(world_pos))) {
         in_partner = true;
         break;
       }
     }
     if (!inside_box(local_spec, pos) && in_partner) {
-      append_particle(exited_to_partner, pos, vel);
+      append_particle(exited_to_partner, pos, vel, affine);
       continue;
     }
     if (!in_partner) {
@@ -335,7 +360,7 @@ inline void run_chimera_substep(
         if (vel[2] > 0.0f) vel[2] = 0.0f;
       }
     }
-    append_particle(kept, pos, vel);
+    append_particle(kept, pos, vel, affine);
   }
   sim.particles = std::move(kept);
 }

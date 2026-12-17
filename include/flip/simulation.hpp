@@ -18,6 +18,8 @@ using sim::Particles;
 
 enum class CellType { air, fluid };
 
+enum class TransferMode { flip, apic };
+
 struct MacGrid {
   // Unit cube, x-fastest indexing. Face velocities and cell-centered pressure.
   static constexpr int resolution = 32;
@@ -80,9 +82,11 @@ class Simulation {
   Particles particles;
   MacGrid grid;
   StepTimings timings;
+  TransferMode transfer_mode = TransferMode::flip;
   float flip_ratio = 0.95f;
   float vorticity_confinement = 0.0f;
   explicit Simulation(int resolution = MacGrid::resolution);
+  explicit Simulation(sim::Lattice3D geometry) : grid(geometry) {}
   void reset();
   void reset(const Scenario &scenario);
   const Scenario &scenario() const { return initial; }
@@ -99,7 +103,6 @@ class Simulation {
   friend class ChimeraSimulation;
   friend class ChimeraPeer;
   friend class coupling::WindWaterSimulation;
-  explicit Simulation(sim::Lattice3D geometry) : grid(geometry) {}
   Scenario initial;
   void scatter_particles(const Particles &samples);
   std::vector<float> blended_faces;
