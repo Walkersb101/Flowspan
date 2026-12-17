@@ -2,6 +2,7 @@
 
 #include <array>
 #include <cstddef>
+#include <stdexcept>
 
 #include "sim/particles.hpp"
 
@@ -30,6 +31,11 @@ struct ParticleSink {
 // `source.max_particles`. Returns the number of emitted markers.
 inline std::size_t emit_particles(Particles &particles,
                                   const ParticleSource &source) {
+  for (int axis = 0; axis < 3; ++axis) {
+    if (source.samples[axis] <= 0)
+      throw std::invalid_argument(
+          "ParticleSource sample counts must be positive");
+  }
   const std::size_t batch =
       std::size_t(source.samples[0]) * source.samples[1] * source.samples[2];
   if (particles.size() + batch > source.max_particles) return 0;

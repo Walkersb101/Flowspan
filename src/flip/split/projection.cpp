@@ -145,16 +145,29 @@ ProjectionResult LocalProjection::solve(float dt, StepExchange &exchange) {
     local_rhs_abs += std::abs(value);
     local_max_residual = std::max(local_max_residual, std::abs(value));
   }
-  const auto [peer_count_d, peer_rhs_sum, peer_rhs_abs, peer_max_residual] =
+  double local_deposited = 0;
+  const int u_begin = left_side ? begin : begin + 1;
+  const int u_end = end + 1;
+  for (int k = 0; k < n; ++k)
+    for (int j = 0; j < n; ++j)
+      for (int i = u_begin; i < u_end; ++i)
+        local_deposited += grid.weight.u(i, j, k);
+  const auto [peer_count_d, peer_rhs_sum, peer_rhs_abs, peer_max_residual,
+              peer_deposited] =
       exchange.swap(Stage::convergence,
                     std::array{double(count), local_rhs_sum, local_rhs_abs,
-                               local_max_residual});
+                               local_max_residual, local_deposited});
   require_finite(peer_count_d, "Nonfinite split pressure source");
   require_finite(peer_rhs_sum, "Nonfinite split pressure source");
   require_finite(peer_rhs_abs, "Nonfinite split pressure source");
   require_finite(peer_max_residual, "Nonfinite split pressure source");
+  require_finite(peer_deposited, "Nonfinite split pressure source");
 
   const std::size_t total_wet = count + static_cast<std::size_t>(peer_count_d);
+  const double total_deposited = combine(local_deposited, peer_deposited);
+  const double reference_mass = total_deposited > 0.0 && total_wet > 0
+                                    ? total_deposited / double(total_wet)
+                                    : 1.0;
   const bool sealed = total_wet == std::size_t(n) * n * n;
 
   std::vector<double> q(sentinel + 1, 0.0);
@@ -303,6 +316,9 @@ ProjectionResult LocalProjection::solve(float dt, StepExchange &exchange) {
       next_dot = combine(local_dot, peer_dot);
     }
 
+    if (!(residual_dot > 0.0) || !std::isfinite(residual_dot))
+      throw std::runtime_error(
+          "Deposited-mass pressure projection did not converge");
     const double beta = next_dot / residual_dot;
     for (std::size_t c = 0; c < count; ++c)
       direction[c] = preconditioned[c] + beta * direction[c];
@@ -329,7 +345,8 @@ ProjectionResult LocalProjection::solve(float dt, StepExchange &exchange) {
           result.volume +=
               grid.velocity.u(seam_face, j, k) * double(dt) * h * h;
         if (local >= 0 && remote >= 0)
-          result.impulse += 0.5 * (q[local] + q[remote]) * h * h * h * h;
+          result.impulse +=
+              0.5 * (q[local] + q[remote]) * h * h * h * h / reference_mass;
       }
   }
   return result;

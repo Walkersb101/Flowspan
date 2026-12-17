@@ -159,8 +159,8 @@ TEST_CASE("Split projection rejects nonfinite local and peer sources",
     ControlledPeer peer;
     peer.inject = [local_fault](Stage stage, auto &payload) {
       if (stage == Stage::convergence)
-        reply(payload,
-              std::array{1.0, 0.0, 0.0, local_fault ? 0.0 : double(infinity)});
+        reply(payload, std::array{1.0, 0.0, 0.0,
+                                  local_fault ? 0.0 : double(infinity), 0.0});
     };
     sim::sync::StepExchange exchange(peer, 0, true);
     CHECK_THROWS_WITH(projection.solve(0.01f, exchange),

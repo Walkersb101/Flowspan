@@ -70,6 +70,7 @@ bool solve(std::vector<double> &pressure, std::vector<double> residual,
       project_gauge(preconditioned);
       next_dot = dot(residual, preconditioned);
     }
+    if (!(residual_dot > 0.0) || !std::isfinite(residual_dot)) return false;
     const double beta = next_dot / residual_dot;
     for (std::size_t cell = 0; cell < count; ++cell)
       direction[cell] = preconditioned[cell] + beta * direction[cell];

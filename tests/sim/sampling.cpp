@@ -2,8 +2,10 @@
 
 #include <array>
 #include <catch2/catch_test_macros.hpp>
+#include <stdexcept>
 
 #include "sim/lattice.hpp"
+#include "sim/source_sink.hpp"
 
 TEST_CASE("Staggered field geometry and sampling work on a non-cubic lattice",
           "[primitives]") {
@@ -22,4 +24,16 @@ TEST_CASE("Staggered field geometry and sampling work on a non-cubic lattice",
   REQUIRE(z == 1);
   REQUIRE(sim::trilinear(faces.w.values.data(), faces.w.index(0, 1, k), 2, 6,
                          0.5f, 0.25f, z) == 19);
+}
+
+TEST_CASE("ParticleSource rejects non-positive sample counts", "[primitives]") {
+  sim::Particles particles;
+  sim::ParticleSource invalid;
+  invalid.samples = {4, 0, 4};
+  CHECK_THROWS_AS(sim::emit_particles(particles, invalid),
+                  std::invalid_argument);
+  invalid.samples = {-1, 2, 2};
+  CHECK_THROWS_AS(sim::emit_particles(particles, invalid),
+                  std::invalid_argument);
+  CHECK(particles.size() == 0);
 }

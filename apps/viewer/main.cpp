@@ -49,14 +49,15 @@ void draw_transformed_particles(const flip::Particles &p,
   rlEnd();
 }
 
-void draw_transformed_box(const sim::Lattice3D &lat,
+void draw_transformed_box(std::array<float, 3> origin,
+                          std::array<float, 3> size,
                           const sim::RigidTransform3D &transform, Color color) {
-  const float lx = lat.nx * lat.spacing;
-  const float ly = lat.ny * lat.spacing;
-  const float lz = lat.nz * lat.spacing;
+  const float lx = size[0];
+  const float ly = size[1];
+  const float lz = size[2];
   const auto c = [&](float x, float y, float z) -> Vector3 {
-    const auto w = transform.point_to_world(
-        {lat.origin[0] + x, lat.origin[1] + y, lat.origin[2] + z});
+    const auto w =
+        transform.point_to_world({origin[0] + x, origin[1] + y, origin[2] + z});
     return {w[0], w[1], w[2]};
   };
   const Vector3 p000 = c(0, 0, 0), p100 = c(lx, 0, 0), p110 = c(lx, ly, 0),
@@ -75,6 +76,14 @@ void draw_transformed_box(const sim::Lattice3D &lat,
   DrawLine3D(p100, p101, color);
   DrawLine3D(p110, p111, color);
   DrawLine3D(p010, p011, color);
+}
+
+void draw_transformed_box(const sim::Lattice3D &lat,
+                          const sim::RigidTransform3D &transform, Color color) {
+  draw_transformed_box(
+      lat.origin,
+      {lat.nx * lat.spacing, lat.ny * lat.spacing, lat.nz * lat.spacing},
+      transform, color);
 }
 
 std::unique_ptr<flip::ChimeraSimulation> make_chimera_scene(bool half_pipe) {
@@ -453,7 +462,7 @@ int main(int argc, char **argv) {
         } else if (lbm_mode()) {
           const auto d = lbm_solver->diagnostics();
           ImGui::Text("Max air speed: %.3f m/s (Ma=%.3f)", d.max_speed_ms,
-                      d.max_speed_lb * std::sqrt(3.0));
+                      d.max_speed_lb * std::sqrt(lbm::inv_cs_squared));
           ImGui::Text("Total mass (lb): %.2f", d.total_mass_lb);
           ImGui::Text("KE (lb): %.4e", d.kinetic_energy_lb);
         } else if (wind_mode()) {
@@ -622,13 +631,8 @@ int main(int argc, char **argv) {
                      src.origin[2] + src.size[2] * 0.5f},
                     src.size[0], src.size[1], src.size[2], GREEN);
       const auto &snk = wind_water->sink();
-      const auto snk_center =
-          wind_water->chimera().spec(1).transform.point_to_world(
-              {snk.origin[0] + snk.size[0] * 0.5f,
-               snk.origin[1] + snk.size[1] * 0.5f,
-               snk.origin[2] + snk.size[2] * 0.5f});
-      DrawCubeWires({snk_center[0], snk_center[1], snk_center[2]}, snk.size[0],
-                    snk.size[1], snk.size[2], RED);
+      draw_transformed_box(snk.origin, snk.size,
+                           wind_water->chimera().spec(1).transform, RED);
     } else {
       DrawCubeWires({0.5f, 0.5f, 0.5f}, 1, 1, 1, {100, 115, 135, 255});
       draw_particles(simulation.particles, particle_radius);

@@ -182,3 +182,18 @@ TEST_CASE("Smagorinsky LES rejects negative constants", "[lbm]") {
   CHECK_THROWS_AS(lbm::LbmSolver(sim::Lattice3D(4, 4, 4, 0.05f), units),
                   std::invalid_argument);
 }
+
+TEST_CASE("LbmSolver rejects mismatched lattice spacing and units dx_m",
+          "[lbm]") {
+  const lbm::LbmUnits units{0.05, 1e-3, 1.225, 1e-3};
+  CHECK_THROWS_AS(lbm::LbmSolver(sim::Lattice3D(4, 4, 4, 0.06f), units),
+                  std::invalid_argument);
+}
+
+TEST_CASE("LbmSolver guards nonpositive lattice density in step", "[lbm]") {
+  const lbm::LbmUnits units{0.05, 1e-3, 1.225, 1e-3};
+  lbm::LbmSolver solver(sim::Lattice3D(4, 4, 4, 0.05f), units);
+  std::array<double, lbm::d3q19_directions> zero_f{};
+  solver.set_populations(1, 1, 1, zero_f, 0.0, {0.0, 0.0, 0.0});
+  CHECK_THROWS_AS(solver.step(), std::runtime_error);
+}

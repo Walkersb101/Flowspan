@@ -22,6 +22,11 @@ LbmSolver::LbmSolver(sim::Lattice3D lattice, LbmUnits units)
       wall_uy_(lattice_.size(), 0.0),
       wall_uz_(lattice_.size(), 0.0) {
   detail::validate_units(units_);
+  if (!(std::abs(units_.dx_m - double(lattice_.spacing)) <=
+        detail::spacing_match_tolerance * std::max(1.0, units_.dx_m))) {
+    throw std::invalid_argument(
+        "LBM lattice spacing must match LbmUnits::dx_m");
+  }
   omega_plus_ = 1.0 / units_.tau_plus();
   omega_minus_ = 1.0 / units_.tau_minus();
   reset();
@@ -109,6 +114,7 @@ void LbmSolver::step(std::array<double, 3> body_accel_ms2) {
 
   // 1. Macroscopic moments + TRT collision + Guo forcing + push streaming
   //    (with halfway stationary/moving-wall bounce-back).
+  bool nonpositive_density = false;
 #pragma omp parallel for collapse( \
         2) if (n >= detail::parallel_lbm_cell_threshold)
   for (int k = 0; k < nz; ++k) {
@@ -127,6 +133,11 @@ void LbmSolver::step(std::array<double, 3> body_accel_ms2) {
           mx += d3q19_c[q][0] * fq;
           my += d3q19_c[q][1] * fq;
           mz += d3q19_c[q][2] * fq;
+        }
+        if (!(rho > 0.0)) {
+#pragma omp atomic write
+          nonpositive_density = true;
+          continue;
         }
         const double inv_rho = 1.0 / rho;
         const std::array<double, 3> force{rho * g_lb[0], rho * g_lb[1],
@@ -166,6 +177,9 @@ void LbmSolver::step(std::array<double, 3> body_accel_ms2) {
     }
   }
 
+  if (nonpositive_density)
+    throw std::runtime_error("Nonpositive lattice density in LbmSolver::step");
+
   f_.swap(f_next_);
 
   // 2. Refresh macroscopic fields after streaming so queries reflect t + dt.
@@ -179,6 +193,9 @@ void LbmSolver::step(std::array<double, 3> body_accel_ms2) {
       my += d3q19_c[q][1] * fq;
       mz += d3q19_c[q][2] * fq;
     }
+    if (!(rho > 0.0))
+      throw std::runtime_error(
+          "Nonpositive lattice density in LbmSolver::step");
     const double inv_rho = 1.0 / rho;
     rho_[idx] = rho;
     ux_[idx] = (mx + detail::half * rho * g_lb[0]) * inv_rho;
@@ -218,10 +235,11 @@ LbmDiagnostics LbmSolver::diagnostics() const {
   for (std::size_t idx = 0; idx < n; ++idx) {
     if (states_[idx] == CellState::solid) continue;
     ++diag.fluid_cells;
-    diag.total_mass_lb += rho_[idx];
+    const double rho = rho_[idx];
+    diag.total_mass_lb += rho;
     const double u2 =
         ux_[idx] * ux_[idx] + uy_[idx] * uy_[idx] + uz_[idx] * uz_[idx];
-    diag.kinetic_energy_lb += detail::half * rho_[idx] * u2;
+    if (rho > 0.0) diag.kinetic_energy_lb += detail::half * rho * u2;
     diag.max_speed_lb = std::max(diag.max_speed_lb, std::sqrt(u2));
   }
   diag.max_speed_ms = diag.max_speed_lb * units_.velocity_scale_ms();

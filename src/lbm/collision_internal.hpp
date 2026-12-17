@@ -13,7 +13,8 @@ namespace lbm::detail {
 inline constexpr double min_relaxation_time = 0.5;
 inline constexpr double half = 0.5;
 inline constexpr double two = 2.0;
-inline constexpr double moving_wall_factor = 2.0;
+inline constexpr double moving_wall_factor = two;
+inline constexpr double spacing_match_tolerance = 1e-6;
 // Smagorinsky closure constant: 4 * (1/cs^2)^2 * (1/2) = 18 in
 // tau_eff = (tau_0 + sqrt(tau_0^2 + 18 C_s^2 Q / rho)) / 2.
 inline constexpr double smagorinsky_closure_factor = 18.0;
@@ -58,6 +59,7 @@ inline int wrap_index(int coord, int size) {
 inline double smagorinsky_tau_plus(double tau_plus_0, double smagorinsky_cs,
                                    double rho,
                                    const std::array<double, 6> &pi_neq) {
+  if (!(rho > 0.0)) return tau_plus_0;
   // pi_neq = {xx, yy, zz, xy, xz, yz}.
   const double pi_sq = pi_neq[0] * pi_neq[0] + pi_neq[1] * pi_neq[1] +
                        pi_neq[2] * pi_neq[2] +
