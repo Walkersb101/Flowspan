@@ -3,9 +3,11 @@
 #include <array>
 #include <cstddef>
 
+#include "flip/chimera.hpp"
 #include "flip/simulation.hpp"
 #include "lbm/solver.hpp"
 #include "sim/lattice.hpp"
+#include "sim/source_sink.hpp"
 
 namespace coupling {
 
@@ -67,6 +69,42 @@ class WindWaterSimulation {
 
   void sync_water_obstacles_to_air();
   void apply_air_drag_to_water();
+};
+
+// Two-domain Chimera waterfall (Domain 0: main waterfall cube coupled with LBM
+// crosswind; Domain 1: smaller outlet pipe leading to a sink).
+class WindWaterfallSimulation {
+ public:
+  WindWaterfallSimulation(sim::Lattice3D main_cube,
+                          flip::ChimeraDomainSpec outlet_pipe,
+                          sim::ParticleSource source, sim::ParticleSink sink,
+                          float flip_dt, WindWaterOptions options = {});
+
+  void step();
+
+  const flip::ChimeraSimulation &chimera() const { return chimera_; }
+  const lbm::LbmSolver &air() const { return air_; }
+  const sim::ParticleSource &source() const { return source_; }
+  const sim::ParticleSink &sink() const { return sink_; }
+  const WindWaterOptions &options() const { return options_; }
+  WindWaterOptions &options() { return options_; }
+  std::size_t total_emitted() const { return total_emitted_; }
+  std::size_t total_drained() const { return total_drained_; }
+  WindWaterDiagnostics diagnostics() const;
+
+ private:
+  sim::Lattice3D main_lattice_;
+  float flip_dt_;
+  WindWaterOptions options_;
+  sim::ParticleSource source_;
+  sim::ParticleSink sink_;
+  flip::ChimeraSimulation chimera_;
+  lbm::LbmSolver air_;
+  std::size_t total_emitted_ = 0;
+  std::size_t total_drained_ = 0;
+
+  void sync_cube_water_to_air();
+  void apply_air_drag_to_cube();
 };
 
 }  // namespace coupling

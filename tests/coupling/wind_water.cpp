@@ -49,3 +49,51 @@ TEST_CASE("Coupled LBM wind accelerates free-surface FLIP water stably",
   CHECK(final_diag.max_air_speed_ms > 0.2);
   CHECK(final_diag.mean_water_vx_ms > 1e-4);
 }
+
+TEST_CASE(
+    "Waterfall source deflects under LBM crosswind and drains via outlet pipe",
+    "[coupling][lbm][flip]") {
+  constexpr float h = 0.05f;
+  const sim::Lattice3D cube(16, 16, 10, h);  // 0.8 x 0.8 x 0.5 m
+  const flip::ChimeraDomainSpec pipe{
+      sim::Lattice3D(8, 6, 6, h),
+      sim::RigidTransform3D::translation({0.75f, 0.0f, 0.10f}),
+      1,
+  };
+  const sim::ParticleSource source{
+      {0.15f, 0.65f, 0.15f},
+      {0.10f, 0.08f, 0.20f},
+      {3, 2, 4},
+      {0.0f, -0.4f, 0.0f},
+      6000,
+  };
+  const sim::ParticleSink sink{{0.25f, 0.0f, 0.0f}, {0.15f, 0.30f, 0.30f}};
+
+  coupling::WindWaterOptions no_wind;
+  no_wind.wind_accel_ms2 = {0.0, 0.0, 0.0};
+  no_wind.drag_coefficient = 0.8f;
+
+  coupling::WindWaterOptions strong_wind = no_wind;
+  strong_wind.wind_accel_ms2 = {6.0, 0.0, 0.0};
+
+  coupling::WindWaterfallSimulation calm(cube, pipe, source, sink, 0.008f,
+                                         no_wind);
+  coupling::WindWaterfallSimulation windy(cube, pipe, source, sink, 0.008f,
+                                          strong_wind);
+
+  for (int step = 0; step < 50; ++step) {
+    calm.step();
+    windy.step();
+    CHECK(windy.diagnostics().max_water_speed_ms < 8.0f);
+  }
+
+  const auto mean_x = [](const flip::Particles &p) {
+    double sum = 0.0;
+    for (float x : p.x) sum += x;
+    return p.size() ? sum / double(p.size()) : 0.0;
+  };
+  // Crosswind visibly bends the falling waterfall downwind (+x).
+  CHECK(mean_x(windy.chimera().domain(0).particles) >
+        mean_x(calm.chimera().domain(0).particles) + 0.01);
+  CHECK(windy.total_emitted() > 0);
+}

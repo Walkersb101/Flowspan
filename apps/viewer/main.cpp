@@ -177,18 +177,28 @@ void draw_lbm_field(const lbm::LbmSolver &solver, bool draw_obstacle) {
   rlEnd();
 }
 
-std::unique_ptr<coupling::WindWaterSimulation> make_wind_water_scene() {
+std::unique_ptr<coupling::WindWaterfallSimulation> make_wind_water_scene() {
   constexpr float h = 0.05f;
+  const sim::Lattice3D main_cube(20, 20, 12, h);  // 1.0 x 1.0 x 0.6 m
+  const flip::ChimeraDomainSpec outlet_pipe{
+      sim::Lattice3D(10, 6, 6, h),
+      sim::RigidTransform3D::translation({0.95f, 0.0f, 0.15f}),
+      1,
+  };
+  const sim::ParticleSource source{
+      {0.20f, 0.86f, 0.18f},
+      {0.10f, 0.08f, 0.24f},
+      {3, 2, 5},
+      {0.0f, -0.5f, 0.0f},
+      10000,
+  };
+  const sim::ParticleSink sink{{0.35f, 0.0f, 0.0f}, {0.15f, 0.30f, 0.30f}};
   coupling::WindWaterOptions opts;
   opts.lbm_substeps = 4;
-  opts.wind_accel_ms2 = {3.0, 0.0, 0.0};
-  opts.drag_coefficient = 0.6f;
-  auto sim = std::make_unique<coupling::WindWaterSimulation>(
-      sim::Lattice3D(24, 12, 10, h), 0.008f, opts);
-  sim->seed_water_block({0.0f, 0.0f, 0.0f}, {1.20f, 0.20f, 0.50f}, {36, 8, 16});
-  sim->seed_water_block({0.05f, 0.20f, 0.05f}, {0.30f, 0.20f, 0.40f},
-                        {10, 8, 12});
-  return sim;
+  opts.wind_accel_ms2 = {5.0, 0.0, 0.0};
+  opts.drag_coefficient = 0.9f;
+  return std::make_unique<coupling::WindWaterfallSimulation>(
+      main_cube, outlet_pipe, source, sink, 0.008f, opts);
 }
 
 }  // namespace
@@ -300,7 +310,7 @@ int main(int argc, char **argv) {
       ImGui::Text("%s | %zu %s", paused ? "Paused" : "Running",
                   chimera_mode() ? chimera->total_particles()
                   : lbm_mode()   ? lbm_solver->diagnostics().fluid_cells
-                  : wind_mode()  ? wind_water->water().particles.size()
+                  : wind_mode()  ? wind_water->chimera().total_particles()
                                  : simulation.particles.size(),
                   lbm_mode() ? "fluid cells" : "particles");
       ImGui::Text("t = %.2f s | %.3f ms/step", simulation_time, step_ms);
@@ -383,12 +393,22 @@ int main(int argc, char **argv) {
           ImGui::Text("Total mass (lb): %.2f", d.total_mass_lb);
           ImGui::Text("KE (lb): %.4e", d.kinetic_energy_lb);
         } else if (wind_mode()) {
+          float wind_x =
+              static_cast<float>(wind_water->options().wind_accel_ms2[0]);
+          if (ImGui::SliderFloat("Wind X (m/s^2)", &wind_x, -12.0f, 12.0f,
+                                 "%.1f")) {
+            wind_water->options().wind_accel_ms2[0] = double(wind_x);
+          }
+          ImGui::SliderFloat("Air drag",
+                             &wind_water->options().drag_coefficient, 0.0f,
+                             2.5f, "%.2f");
           const auto d = wind_water->diagnostics();
           ImGui::Text("Water max speed: %.3f m/s | div=%.1e",
                       d.max_water_speed_ms, d.max_water_divergence);
-          ImGui::Text("Water mean vx: %.3f m/s", d.mean_water_vx_ms);
           ImGui::Text("Air max speed: %.3f m/s (Ma=%.3f)", d.max_air_speed_ms,
                       d.max_air_mach);
+          ImGui::Text("Emitted: %zu | Drained: %zu",
+                      wind_water->total_emitted(), wind_water->total_drained());
         } else {
           const auto diagnostics = simulation.diagnostics();
           ImGui::Text("Max particle speed: %.4f units/s",
@@ -503,8 +523,27 @@ int main(int argc, char **argv) {
       draw_lbm_field(*lbm_solver, true);
     } else if (wind_mode()) {
       draw_lbm_field(wind_water->air(), false);
-      draw_particles(wind_water->water().particles, particle_radius,
-                     {75, 190, 245, 255});
+      draw_transformed_box(wind_water->chimera().spec(1).lattice,
+                           wind_water->chimera().spec(1).transform, ORANGE);
+      draw_transformed_particles(wind_water->chimera().domain(0).particles,
+                                 wind_water->chimera().spec(0).transform,
+                                 particle_radius, {75, 190, 245, 255});
+      draw_transformed_particles(wind_water->chimera().domain(1).particles,
+                                 wind_water->chimera().spec(1).transform,
+                                 particle_radius, {95, 230, 145, 255});
+      const auto &src = wind_water->source();
+      DrawCubeWires({src.origin[0] + src.size[0] * 0.5f,
+                     src.origin[1] + src.size[1] * 0.5f,
+                     src.origin[2] + src.size[2] * 0.5f},
+                    src.size[0], src.size[1], src.size[2], GREEN);
+      const auto &snk = wind_water->sink();
+      const auto snk_center =
+          wind_water->chimera().spec(1).transform.point_to_world(
+              {snk.origin[0] + snk.size[0] * 0.5f,
+               snk.origin[1] + snk.size[1] * 0.5f,
+               snk.origin[2] + snk.size[2] * 0.5f});
+      DrawCubeWires({snk_center[0], snk_center[1], snk_center[2]}, snk.size[0],
+                    snk.size[1], snk.size[2], RED);
     } else {
       DrawCubeWires({0.5f, 0.5f, 0.5f}, 1, 1, 1, {100, 115, 135, 255});
       draw_particles(simulation.particles, particle_radius);

@@ -180,4 +180,142 @@ WindWaterDiagnostics WindWaterSimulation::diagnostics() const {
   return out;
 }
 
+WindWaterfallSimulation::WindWaterfallSimulation(
+    sim::Lattice3D main_cube, flip::ChimeraDomainSpec outlet_pipe,
+    sim::ParticleSource source, sim::ParticleSink sink, float flip_dt,
+    WindWaterOptions options)
+    : main_lattice_(main_cube),
+      flip_dt_(flip_dt),
+      options_(options),
+      source_(source),
+      sink_(sink),
+      chimera_(flip::ChimeraDomainSpec{main_cube,
+                                       sim::RigidTransform3D::identity(), 1},
+               outlet_pipe),
+      air_(main_cube, make_air_units(main_cube, flip_dt_, options_)) {
+  const int nx = main_lattice_.nx, ny = main_lattice_.ny, nz = main_lattice_.nz;
+  for (int k = 0; k < nz; ++k) {
+    for (int j = 0; j < ny; ++j) {
+      for (int i = 0; i < nx; ++i) {
+        if (j == 0 || j == ny - 1 || k == 0 || k == nz - 1)
+          air_.set_solid(i, j, k);
+      }
+    }
+  }
+}
+
+void WindWaterfallSimulation::sync_cube_water_to_air() {
+  const int nx = main_lattice_.nx, ny = main_lattice_.ny, nz = main_lattice_.nz;
+  const auto &grid = chimera_.domain(0).grid;
+  for (int k = 1; k < nz - 1; ++k) {
+    for (int j = 1; j < ny - 1; ++j) {
+      for (int i = 0; i < nx; ++i) {
+        const auto idx = main_lattice_.index(i, j, k);
+        if (grid.cell_types[idx] == flip::CellType::fluid) {
+          const double vx = half_cell * (grid.velocity.u(i, j, k) +
+                                         grid.velocity.u(i + 1, j, k));
+          const double vy = half_cell * (grid.velocity.v(i, j, k) +
+                                         grid.velocity.v(i, j + 1, k));
+          const double vz = half_cell * (grid.velocity.w(i, j, k) +
+                                         grid.velocity.w(i, j, k + 1));
+          air_.set_solid(i, j, k, {vx, vy, vz});
+        } else if (air_.cell_state(i, j, k) == lbm::CellState::solid) {
+          air_.refill_fluid_cell(i, j, k);
+        }
+      }
+    }
+  }
+}
+
+void WindWaterfallSimulation::apply_air_drag_to_cube() {
+  if (options_.drag_coefficient <= 0.0f) return;
+  const int nx = main_lattice_.nx, ny = main_lattice_.ny, nz = main_lattice_.nz;
+  const float h = main_lattice_.spacing;
+  const float phi_limit = -surface_phi_band_cells * h;
+  auto &p = chimera_.domain(0).particles;
+  const auto &phi = chimera_.domain(0).grid.phi;
+
+  for (std::size_t idx = 0; idx < p.size(); ++idx) {
+    const int ci = std::clamp(
+        static_cast<int>((p.x[idx] - main_lattice_.origin[0]) / h), 0, nx - 1);
+    const int cj = std::clamp(
+        static_cast<int>((p.y[idx] - main_lattice_.origin[1]) / h), 0, ny - 1);
+    const int ck = std::clamp(
+        static_cast<int>((p.z[idx] - main_lattice_.origin[2]) / h), 0, nz - 1);
+    if (phi(ci, cj, ck) < phi_limit) continue;
+
+    double ax = 0.0, ay = 0.0, az = 0.0;
+    int air_neighbors = 0;
+    for (int dk = -1; dk <= 1; ++dk) {
+      const int nk = ck + dk;
+      if (nk < 1 || nk >= nz - 1) continue;
+      for (int dj = -1; dj <= 1; ++dj) {
+        const int nj = cj + dj;
+        if (nj < 1 || nj >= ny - 1) continue;
+        for (int di = -1; di <= 1; ++di) {
+          const int ni = (ci + di + nx) % nx;
+          if (air_.cell_state(ni, nj, nk) != lbm::CellState::fluid) continue;
+          const auto u_air = air_.velocity_ms(ni, nj, nk);
+          ax += u_air[0];
+          ay += u_air[1];
+          az += u_air[2];
+          ++air_neighbors;
+        }
+      }
+    }
+    if (air_neighbors == 0) continue;
+    const float inv_n = 1.0f / float(air_neighbors);
+    const float rel_x = float(ax) * inv_n - p.vx[idx];
+    const float rel_y = float(ay) * inv_n - p.vy[idx];
+    const float rel_z = float(az) * inv_n - p.vz[idx];
+    const float rel_speed =
+        std::sqrt(rel_x * rel_x + rel_y * rel_y + rel_z * rel_z);
+    const float factor = options_.drag_coefficient * rel_speed * flip_dt_;
+    p.vx[idx] += factor * rel_x;
+    p.vy[idx] += factor * rel_y;
+    p.vz[idx] += factor * rel_z;
+  }
+}
+
+void WindWaterfallSimulation::step() {
+  // 1. Emit new waterfall markers at the source in Domain 0.
+  total_emitted_ += sim::emit_particles(chimera_.domain(0).particles, source_);
+
+  // 2. Sync water obstacles to LBM air and subcycle LBM air.
+  sync_cube_water_to_air();
+  for (int s = 0; s < options_.lbm_substeps; ++s)
+    air_.step(options_.wind_accel_ms2);
+
+  // 3. Apply aerodynamic wind drag onto free-surface water markers.
+  apply_air_drag_to_cube();
+
+  // 4. Advance the 2-domain Chimera water system (main cube + outlet pipe).
+  chimera_.step_window(flip_dt_);
+
+  // 5. Drain markers reaching the sink at the end of the outlet pipe (Domain
+  // 1).
+  total_drained_ += sim::drain_particles(chimera_.domain(1).particles, sink_);
+}
+
+WindWaterDiagnostics WindWaterfallSimulation::diagnostics() const {
+  WindWaterDiagnostics out;
+  const auto w0 = chimera_.domain(0).diagnostics();
+  const auto w1 = chimera_.domain(1).diagnostics();
+  const auto a = air_.diagnostics();
+  out.max_water_speed_ms = std::max(w0.max_speed, w1.max_speed);
+  out.max_water_divergence =
+      std::max(w0.max_abs_divergence, w1.max_abs_divergence);
+  out.max_air_speed_ms = a.max_speed_ms;
+  out.max_air_mach = a.max_speed_lb * std::sqrt(3.0);
+  out.water_particles = chimera_.total_particles();
+  out.air_cells = a.fluid_cells;
+  const auto &vx0 = chimera_.domain(0).particles.vx;
+  if (!vx0.empty()) {
+    double sum_vx = 0.0;
+    for (float vx : vx0) sum_vx += vx;
+    out.mean_water_vx_ms = sum_vx / double(vx0.size());
+  }
+  return out;
+}
+
 }  // namespace coupling
