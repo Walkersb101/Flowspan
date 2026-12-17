@@ -87,7 +87,7 @@ std::unique_ptr<flip::ChimeraSimulation> make_chimera_scene(bool half_pipe) {
              sim::RigidTransform3D::rotation_z(-angle, {0.90f, 0.29f, 0.0f}),
              1},
             {sim::Lattice3D(8, 22, 8, h),
-             sim::RigidTransform3D::rotation_z(angle, {0.02f, 0.01f, 0.0f}), 1},
+             sim::RigidTransform3D::rotation_z(angle, {-0.05f, 0.0f, 0.0f}), 1},
         });
     sim->seed_local_block(1, {0.06f, 0.35f, 0.05f}, {0.28f, 0.60f, 0.30f},
                           {10, 20, 10});

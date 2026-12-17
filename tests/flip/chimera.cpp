@@ -192,7 +192,7 @@ TEST_CASE("Static Chimera supports 3 domains in a half-pipe configuration",
       {sim::Lattice3D(8, 20, 8, h),
        sim::RigidTransform3D::rotation_z(-angle, {0.90f, 0.29f, 0.0f}), 1},
       {sim::Lattice3D(8, 20, 8, h),
-       sim::RigidTransform3D::rotation_z(angle, {0.02f, 0.01f, 0.0f}), 1},
+       sim::RigidTransform3D::rotation_z(angle, {-0.05f, 0.0f, 0.0f}), 1},
   });
   REQUIRE(chimera.domain_count() == 3);
   REQUIRE_FALSE(chimera.fringe_faces(0).empty());
