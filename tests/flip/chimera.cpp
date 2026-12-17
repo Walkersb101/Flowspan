@@ -192,7 +192,7 @@ TEST_CASE("Static Chimera supports 3 domains in a half-pipe configuration",
       {sim::Lattice3D(8, 20, 8, h),
        sim::RigidTransform3D::rotation_z(-angle, {0.90f, 0.29f, 0.0f}), 1},
       {sim::Lattice3D(8, 20, 8, h),
-       sim::RigidTransform3D::rotation_z(angle, {-0.05f, 0.0f, 0.0f}), 1},
+       sim::RigidTransform3D::rotation_z(angle, {0.0f, 0.0f, 0.0f}), 1},
   });
   REQUIRE(chimera.domain_count() == 3);
   REQUIRE_FALSE(chimera.fringe_faces(0).empty());
@@ -211,9 +211,11 @@ TEST_CASE("Static Chimera supports 3 domains in a half-pipe configuration",
   REQUIRE(initial_total > 0);
 
   std::size_t received_by_bottom = 0;
-  for (int step = 0; step < 30; ++step) {
+  std::size_t received_by_left_ramp = 0;
+  for (int step = 0; step < 100; ++step) {
     const auto stats = chimera.step_window(0.01f);
     received_by_bottom += stats.markers_received[0];
+    received_by_left_ramp += stats.markers_received[2];
     REQUIRE(chimera.total_particles() == initial_total);
     double energy = 0.0;
     for (int d = 0; d < 3; ++d) {
@@ -224,5 +226,8 @@ TEST_CASE("Static Chimera supports 3 domains in a half-pipe configuration",
     }
     CHECK(energy <= initial_energy * 1.15);
   }
+  // Fluid must traverse all N domains: right ramp (1) -> tank (0) -> left
+  // ramp (2).
   CHECK(received_by_bottom > 0);
+  CHECK(received_by_left_ramp > 0);
 }
