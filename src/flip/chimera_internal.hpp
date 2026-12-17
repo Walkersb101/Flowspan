@@ -11,6 +11,19 @@
 
 namespace flip::chimera_detail {
 
+// Half-cell offset used for cell centers, outward fringe sampling, and
+// solid-wall particle collision padding.
+inline constexpr float half_cell = 0.5f;
+// Six faces per Cartesian cell when averaging deposited face mass.
+inline constexpr double faces_per_cell = 6.0;
+// Fractional cell margin keeping handed-off markers strictly inside the
+// receiving domain box.
+inline constexpr float handoff_clamp_epsilon_cells = 1e-4f;
+// Packed world-space marker payload: {x, y, z, vx, vy, vz}.
+inline constexpr std::size_t marker_packet_floats = 6;
+// Convergence reduction payload: {max_velocity_change, max_pressure_jump}.
+inline constexpr std::size_t convergence_metric_count = 2;
+
 inline std::array<float, 3> sample_staggered_local(
     const sim::StaggeredFaces &faces, std::array<float, 3> local) {
   const auto sample_component = [&](const Field3D &field,
@@ -39,11 +52,11 @@ inline float sample_cell_centered_local(const Field3D &field,
                                         std::array<float, 3> local) {
   const float h = field.lattice.spacing;
   const auto x = sim::clamped_axis(
-      (local[0] - field.lattice.origin[0]) / h - 0.5f, field.lattice.nx);
+      (local[0] - field.lattice.origin[0]) / h - half_cell, field.lattice.nx);
   const auto y = sim::clamped_axis(
-      (local[1] - field.lattice.origin[1]) / h - 0.5f, field.lattice.ny);
+      (local[1] - field.lattice.origin[1]) / h - half_cell, field.lattice.ny);
   const auto z = sim::clamped_axis(
-      (local[2] - field.lattice.origin[2]) / h - 0.5f, field.lattice.nz);
+      (local[2] - field.lattice.origin[2]) / h - half_cell, field.lattice.nz);
   const int row = field.lattice.nx;
   const int plane = row * field.lattice.ny;
   const int base = (z.lower * field.lattice.ny + y.lower) * row + x.lower;
@@ -110,7 +123,7 @@ inline double mean_wet_mass(const MacGrid &grid) {
                        double(grid.weight.v(i, j + 1, k)) +
                        double(grid.weight.w(i, j, k)) +
                        double(grid.weight.w(i, j, k + 1))) /
-                      6.0;
+                      faces_per_cell;
         ++wet_cells;
       }
     }
@@ -153,9 +166,9 @@ inline BoundaryCache build_boundary_cache(const ChimeraDomainSpec &receiver,
                 donor.transform.vector_to_local(world_normal);
             const float dh = donor.lattice.spacing;
             std::array<float, 3> sample_pos{
-                donor_local[0] + 0.5f * dh * donor_normal[0],
-                donor_local[1] + 0.5f * dh * donor_normal[1],
-                donor_local[2] + 0.5f * dh * donor_normal[2],
+                donor_local[0] + half_cell * dh * donor_normal[0],
+                donor_local[1] + half_cell * dh * donor_normal[1],
+                donor_local[2] + half_cell * dh * donor_normal[2],
             };
             if (!inside_box(donor, sample_pos)) sample_pos = donor_local;
             cache.fringes.push_back({axis, i, j, k, world_pos, sample_pos});
@@ -239,7 +252,7 @@ inline void run_chimera_substep(
 
   // 7. Solid-wall collisions and open-fringe exit parking.
   const float h = lat.spacing;
-  const float pad = 0.5f * h;
+  const float pad = half_cell * h;
   const std::array<float, 3> lower{lat.origin[0] + pad, lat.origin[1] + pad,
                                    lat.origin[2] + pad};
   const std::array<float, 3> upper{lat.origin[0] + nx * h - pad,

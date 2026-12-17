@@ -196,7 +196,8 @@ ChimeraPeerWindowStats ChimeraPeer::step_window(float window_dt) {
     }
 
     const auto peer_metrics = swap_floats(
-        exchange_, sim::sync::Stage::convergence, {local_du, local_dp}, 2);
+        exchange_, sim::sync::Stage::convergence, {local_du, local_dp},
+        chimera_detail::convergence_metric_count);
     stats.iterations = iter + 1;
     stats.max_fringe_velocity_change = std::max(local_du, peer_metrics[0]);
     stats.max_fringe_pressure_jump = std::max(local_dp, peer_metrics[1]);
@@ -238,27 +239,32 @@ ChimeraPeerWindowStats ChimeraPeer::step_window(float window_dt) {
     chimera_detail::append_particle(kept, lp, lv);
   }
   sim_.particles = std::move(kept);
-  stats.markers_sent = outgoing_markers.size() / 6;
+  stats.markers_sent =
+      outgoing_markers.size() / chimera_detail::marker_packet_floats;
 
   std::vector<std::byte> raw_in;
   exchange_.swap(sim::sync::Stage::migration,
                  std::as_bytes(std::span<const float>(outgoing_markers)),
                  raw_in);
-  if (raw_in.size() % (6 * sizeof(float)) != 0)
+  const std::size_t marker_bytes =
+      chimera_detail::marker_packet_floats * sizeof(float);
+  if (raw_in.size() % marker_bytes != 0)
     throw std::runtime_error("Malformed Chimera marker migration payload");
-  const std::size_t received = raw_in.size() / (6 * sizeof(float));
-  std::vector<float> incoming_markers(received * 6);
+  const std::size_t received = raw_in.size() / marker_bytes;
+  std::vector<float> incoming_markers(received *
+                                      chimera_detail::marker_packet_floats);
   if (!incoming_markers.empty())
     std::memcpy(incoming_markers.data(), raw_in.data(), raw_in.size());
   const auto &lat = local_spec_.lattice;
-  const float eps = 1e-4f * lat.spacing;
+  const float eps = chimera_detail::handoff_clamp_epsilon_cells * lat.spacing;
   for (std::size_t m = 0; m < received; ++m) {
-    const std::array<float, 3> wp{incoming_markers[m * 6 + 0],
-                                  incoming_markers[m * 6 + 1],
-                                  incoming_markers[m * 6 + 2]};
-    const std::array<float, 3> wv{incoming_markers[m * 6 + 3],
-                                  incoming_markers[m * 6 + 4],
-                                  incoming_markers[m * 6 + 5]};
+    const std::size_t base = m * chimera_detail::marker_packet_floats;
+    const std::array<float, 3> wp{incoming_markers[base + 0],
+                                  incoming_markers[base + 1],
+                                  incoming_markers[base + 2]};
+    const std::array<float, 3> wv{incoming_markers[base + 3],
+                                  incoming_markers[base + 4],
+                                  incoming_markers[base + 5]};
     auto lp = local_spec_.transform.point_to_local(wp);
     lp[0] = std::clamp(lp[0], lat.origin[0] + eps,
                        lat.origin[0] + lat.nx * lat.spacing - eps);

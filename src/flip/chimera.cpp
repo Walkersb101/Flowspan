@@ -126,7 +126,8 @@ std::array<std::size_t, 2> ChimeraSimulation::handoff_markers(
     const int partner = 1 - d;
     const auto &exited = exited_to_partner[d];
     const auto &plat = specs_[partner].lattice;
-    const float eps = 1e-4f * plat.spacing;
+    const float eps =
+        chimera_detail::handoff_clamp_epsilon_cells * plat.spacing;
     for (std::size_t p = 0; p < exited.size(); ++p) {
       const std::array<float, 3> local_d{exited.x[p], exited.y[p], exited.z[p]};
       const std::array<float, 3> vel_d{exited.vx[p], exited.vy[p],

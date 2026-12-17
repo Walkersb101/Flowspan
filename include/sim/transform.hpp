@@ -12,6 +12,8 @@ namespace sim {
 // Columns of `rotation` are the local x, y, z unit axes expressed in world
 // coordinates (row-major storage: rotation[row][col]).
 struct RigidTransform3D {
+  static constexpr float orthonormality_tolerance = 1e-4f;
+
   std::array<float, 3> origin{0, 0, 0};
   std::array<std::array<float, 3>, 3> rotation{
       std::array<float, 3>{1, 0, 0},
@@ -89,14 +91,13 @@ struct RigidTransform3D {
       for (int col = 0; col < 3; ++col)
         if (!std::isfinite(rotation[row][col]))
           throw std::invalid_argument("Transform rotation must be finite");
-    constexpr float tolerance = 1e-4f;
     for (int i = 0; i < 3; ++i) {
       for (int j = 0; j < 3; ++j) {
         const float dot = rotation[0][i] * rotation[0][j] +
                           rotation[1][i] * rotation[1][j] +
                           rotation[2][i] * rotation[2][j];
         const float expected = (i == j) ? 1.0f : 0.0f;
-        if (std::abs(dot - expected) > tolerance)
+        if (std::abs(dot - expected) > orthonormality_tolerance)
           throw std::invalid_argument("Transform rotation must be orthonormal");
       }
     }
@@ -106,7 +107,7 @@ struct RigidTransform3D {
                                         rotation[1][2] * rotation[2][0]) +
                       rotation[0][2] * (rotation[1][0] * rotation[2][1] -
                                         rotation[1][1] * rotation[2][0]);
-    if (std::abs(det - 1.0f) > tolerance)
+    if (std::abs(det - 1.0f) > orthonormality_tolerance)
       throw std::invalid_argument("Transform rotation must be right-handed");
   }
 };
