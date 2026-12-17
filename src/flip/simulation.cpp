@@ -203,8 +203,20 @@ void Simulation::advect_particles(float dt) {
 }
 
 void Simulation::collide_with_box() {
-  constexpr float low = 0.01f, high = 0.99f, bounce = 0.35f;
-  const auto collide = [](float &position, float &velocity) {
+  constexpr float wall_margin = 0.01f;
+  constexpr float bounce = 0.35f;
+  const auto &cells = grid.cells;
+  const float low_x = cells.origin[0] + wall_margin;
+  const float high_x =
+      cells.origin[0] + float(cells.nx) * cells.spacing - wall_margin;
+  const float low_y = cells.origin[1] + wall_margin;
+  const float high_y =
+      cells.origin[1] + float(cells.ny) * cells.spacing - wall_margin;
+  const float low_z = cells.origin[2] + wall_margin;
+  const float high_z =
+      cells.origin[2] + float(cells.nz) * cells.spacing - wall_margin;
+  const auto collide = [](float &position, float &velocity, float low,
+                          float high) {
     if (position < low) {
       position = low;
       velocity = std::abs(velocity) * bounce;
@@ -216,9 +228,9 @@ void Simulation::collide_with_box() {
   const auto count = particles.size();
 #pragma omp parallel for simd if (count >= parallel_particle_threshold)
   for (std::size_t i = 0; i < count; ++i) {
-    collide(particles.x[i], particles.vx[i]);
-    collide(particles.y[i], particles.vy[i]);
-    collide(particles.z[i], particles.vz[i]);
+    collide(particles.x[i], particles.vx[i], low_x, high_x);
+    collide(particles.y[i], particles.vy[i], low_y, high_y);
+    collide(particles.z[i], particles.vz[i], low_z, high_z);
   }
 }
 

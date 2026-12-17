@@ -134,14 +134,16 @@ std::unique_ptr<lbm::LbmSolver> make_lbm_wind_tunnel() {
   return solver;
 }
 
-void draw_lbm_field(const lbm::LbmSolver &solver) {
+void draw_lbm_field(const lbm::LbmSolver &solver, bool draw_obstacle) {
   const auto &lat = solver.lattice();
   const float h = lat.spacing;
   const float lx = lat.nx * h, ly = lat.ny * h, lz = lat.nz * h;
   DrawCubeWires({lx * 0.5f, ly * 0.5f, lz * 0.5f}, lx, ly, lz,
                 {100, 145, 185, 255});
-  DrawCubeWires({10.0f * h, 6.0f * h, 6.0f * h}, 4.0f * h, 4.0f * h, 4.0f * h,
-                ORANGE);
+  if (draw_obstacle) {
+    DrawCubeWires({10.0f * h, 6.0f * h, 6.0f * h}, 4.0f * h, 4.0f * h, 4.0f * h,
+                  ORANGE);
+  }
 
   const auto diag = solver.diagnostics();
   const float v_scale =
@@ -498,9 +500,9 @@ int main(int argc, char **argv) {
             particle_radius, pt_colors[d % pt_colors.size()]);
       }
     } else if (lbm_mode()) {
-      draw_lbm_field(*lbm_solver);
+      draw_lbm_field(*lbm_solver, true);
     } else if (wind_mode()) {
-      draw_lbm_field(wind_water->air());
+      draw_lbm_field(wind_water->air(), false);
       draw_particles(wind_water->water().particles, particle_radius,
                      {75, 190, 245, 255});
     } else {
