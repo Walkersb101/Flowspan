@@ -209,10 +209,10 @@ std::unique_ptr<coupling::WindWaterfallSimulation> make_wind_water_scene() {
   };
   const sim::ParticleSink sink{{0.35f, 0.0f, 0.0f}, {0.15f, 0.34f, 0.34f}};
   coupling::WindWaterOptions opts;
-  opts.lbm_substeps = 8;
+  opts.lbm_substeps = 4;
+  opts.air_kinematic_viscosity_m2_s = 0.01;
   opts.wind_accel_ms2 = {1.8, 0.0, 0.0};
   opts.drag_coefficient = 2.2f;
-  opts.air_kinematic_viscosity_m2_s = 0.003;
   opts.funnel_left_height_m = funnel_left_height_m;
   auto sim = std::make_unique<coupling::WindWaterfallSimulation>(
       main_cube, outlet_pipe, source, sink, 0.007f, opts);
@@ -606,7 +606,8 @@ int main(int argc, char **argv) {
               0.4 * eddy_scale * std::sin(simulation_time * 5.0);
           wind_water->options().wind_accel_ms2[2] =
               0.7 * eddy_scale * std::cos(simulation_time * 3.7);
-          wind_water->step(dt);
+          const double actual_dt = wind_water->step(dt);
+          simulation_time += static_cast<float>(actual_dt) - dt;
         } else
           simulation.step(dt);
       } catch (const std::exception &e) {

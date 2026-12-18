@@ -118,6 +118,16 @@ const ParticipantSpec &TimeCoordinator::participant(int id) const {
   return specs_[static_cast<std::size_t>(id)];
 }
 
+void TimeCoordinator::set_fixed_dt(int id, double new_fixed_dt_s) {
+  if (id < 0 || id >= static_cast<int>(specs_.size()))
+    throw std::out_of_range("Participant index out of range");
+  require_positive_finite(new_fixed_dt_s, "Participant fixed_dt_s");
+  auto &spec = specs_[static_cast<std::size_t>(id)];
+  if (!spec.fixed_step)
+    throw std::invalid_argument("Participant is not a fixed-step solver");
+  spec.fixed_dt_s = new_fixed_dt_s;
+}
+
 WindowPlan TimeCoordinator::plan_window(
     double t_start_s, double target_window_dt_s,
     const std::vector<StepProposal> &proposals) const {
@@ -144,6 +154,7 @@ WindowPlan TimeCoordinator::plan_window(
   double window_dt = target_window_dt_s;
   double finest_fixed_dt = std::numeric_limits<double>::infinity();
   int finest_fixed_cap = 1;
+  bool fixed_window_cap_hit = false;
   for (const auto &spec : specs_) {
     if (spec.fixed_step && spec.fixed_dt_s < finest_fixed_dt) {
       finest_fixed_dt = spec.fixed_dt_s;
@@ -151,9 +162,12 @@ WindowPlan TimeCoordinator::plan_window(
     }
   }
   if (std::isfinite(finest_fixed_dt)) {
-    const int fixed_steps = std::clamp(
-        static_cast<int>(std::lround(target_window_dt_s / finest_fixed_dt)), 1,
-        finest_fixed_cap);
+    const double raw_fixed_steps =
+        std::max(1.0, std::round(target_window_dt_s / finest_fixed_dt));
+    fixed_window_cap_hit =
+        raw_fixed_steps > static_cast<double>(finest_fixed_cap);
+    const int fixed_steps = static_cast<int>(
+        std::min(raw_fixed_steps, static_cast<double>(finest_fixed_cap)));
     window_dt = static_cast<double>(fixed_steps) * finest_fixed_dt;
   }
 
@@ -183,9 +197,11 @@ WindowPlan TimeCoordinator::plan_window(
 
   std::vector<double> comp_dt(n, std::numeric_limits<double>::infinity());
   std::vector<int> comp_max_substeps(n, std::numeric_limits<int>::max());
+  std::vector<bool> comp_has_fixed(n, false);
   for (std::size_t i = 0; i < n; ++i) {
     const int r = find_root(static_cast<int>(i));
     const auto &spec = specs_[i];
+    if (spec.fixed_step) comp_has_fixed[static_cast<std::size_t>(r)] = true;
     const double node_dt = spec.fixed_step
                                ? spec.fixed_dt_s
                                : std::clamp(proposals[i].desired_dt_s,
@@ -197,26 +213,29 @@ WindowPlan TimeCoordinator::plan_window(
   }
 
   // 3. Build each participant's exact substep schedule over [t_start, t_end].
+  constexpr double kStepCountEpsilon = 1.0e-9;
   WindowPlan plan;
   plan.window = TimeInterval{t_start_s, t_end_s};
   plan.participants.resize(n);
+  plan.any_substep_cap_hit = fixed_window_cap_hit;
 
   for (std::size_t i = 0; i < n; ++i) {
     const int r = find_root(static_cast<int>(i));
     const double dt_limit = comp_dt[static_cast<std::size_t>(r)];
     const int max_sub = comp_max_substeps[static_cast<std::size_t>(r)];
 
-    int required_steps = 1;
-    if (specs_[i].fixed_step) {
-      required_steps =
-          std::max(1, static_cast<int>(std::lround(window_dt / dt_limit)));
+    double required_steps_d = 1.0;
+    if (comp_has_fixed[static_cast<std::size_t>(r)]) {
+      required_steps_d = std::max(1.0, std::round(window_dt / dt_limit));
     } else {
-      required_steps =
-          std::max(1, static_cast<int>(std::ceil(window_dt / dt_limit)));
+      required_steps_d =
+          std::max(1.0, std::ceil(window_dt / dt_limit - kStepCountEpsilon));
     }
 
-    const bool hit_cap = required_steps > max_sub;
-    const int steps = std::min(required_steps, max_sub);
+    const bool hit_cap = (required_steps_d > static_cast<double>(max_sub)) ||
+                         (specs_[i].fixed_step && fixed_window_cap_hit);
+    const int steps = static_cast<int>(
+        std::min(required_steps_d, static_cast<double>(max_sub)));
 
     ParticipantPlan p;
     p.participant_id = static_cast<int>(i);

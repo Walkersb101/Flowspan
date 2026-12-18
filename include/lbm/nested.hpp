@@ -44,6 +44,10 @@ class LbmNestedGrid {
   // covered parent interior cells).
   void step(std::array<double, 3> body_accel_ms2 = {0.0, 0.0, 0.0});
 
+  // Dynamically rescales the base-level timestep to new_base_dt_s and every
+  // nested level to new_base_dt_s / 2^depth, preserving physical fields.
+  void rescale_dt(double new_base_dt_s);
+
   int level_count() const { return static_cast<int>(levels_.size()); }
   LbmSolver &level(int idx);
   const LbmSolver &level(int idx) const;

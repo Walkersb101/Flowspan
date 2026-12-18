@@ -88,6 +88,7 @@ class TimeCoordinator {
 
   std::size_t participant_count() const { return specs_.size(); }
   const ParticipantSpec &participant(int id) const;
+  void set_fixed_dt(int id, double new_fixed_dt_s);
 
   // Negotiate a synchronized schedule starting at t_start_s for a requested
   // window duration target_window_dt_s.

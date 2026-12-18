@@ -87,6 +87,12 @@ class LbmSolver {
   // optional uniform physical body acceleration (m/s^2).
   void step(std::array<double, 3> body_accel_ms2 = {0.0, 0.0, 0.0});
 
+  // Dynamically rescales the lattice timestep to new_dt_s while preserving
+  // physical density, physical velocity, and viscous stress tensor across all
+  // fluid cells and moving-wall boundaries. Throws std::invalid_argument if
+  // new_dt_s is non-positive, non-finite, or pushes tau_plus <= 0.505.
+  void rescale_dt(double new_dt_s);
+
   const sim::Lattice3D &lattice() const { return lattice_; }
   const LbmUnits &units() const { return units_; }
   CellState cell_state(int i, int j, int k) const {

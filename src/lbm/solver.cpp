@@ -246,4 +246,95 @@ LbmDiagnostics LbmSolver::diagnostics() const {
   return diag;
 }
 
+void LbmSolver::rescale_dt(double new_dt_s) {
+  constexpr double kMinSafeTauPlus = 0.505;
+  if (!std::isfinite(new_dt_s) || !(new_dt_s > 0.0))
+    throw std::invalid_argument("LbmSolver::rescale_dt requires positive dt_s");
+
+  LbmUnits next_units = units_;
+  next_units.dt_s = new_dt_s;
+  detail::validate_units(next_units);
+  const double tau_old = units_.tau_plus();
+  const double tau_new = next_units.tau_plus();
+  if (!(tau_new > kMinSafeTauPlus)) {
+    throw std::invalid_argument(
+        "LbmSolver::rescale_dt would push tau_plus below stability floor");
+  }
+
+  const double dt_ratio = new_dt_s / units_.dt_s;
+  // Non-equilibrium stress scales as f_neq ~ tau_plus * dt * S, so preserving
+  // the physical strain-rate tensor S requires scaling f_neq by
+  // (tau_new * dt_new) / (tau_old * dt_old).
+  const double neq_scale = (tau_new / tau_old) * dt_ratio;
+  const std::size_t n = lattice_.size();
+
+#pragma omp parallel for if (n >= detail::parallel_lbm_cell_threshold)
+  for (std::size_t idx = 0; idx < n; ++idx) {
+    if (states_[idx] == CellState::solid) {
+      wall_ux_[idx] *= dt_ratio;
+      wall_uy_[idx] *= dt_ratio;
+      wall_uz_[idx] *= dt_ratio;
+      ux_[idx] *= dt_ratio;
+      uy_[idx] *= dt_ratio;
+      uz_[idx] *= dt_ratio;
+      continue;
+    }
+
+    // Recompute the bare population moment directly from f_ (without any
+    // cached Guo F/(2*rho) half-step shift) so f_neq has zero first moment
+    // and rescaling preserves exact momentum in forced flows.
+    double rho = 0.0;
+    double mx = 0.0, my = 0.0, mz = 0.0;
+    for (std::size_t q = 0; q < d3q19_directions; ++q) {
+      const double fq = f_[q * n + idx];
+      rho += fq;
+      mx += fq * d3q19_c[q][0];
+      my += fq * d3q19_c[q][1];
+      mz += fq * d3q19_c[q][2];
+    }
+    const double inv_rho = rho > 0.0 ? 1.0 / rho : 0.0;
+    const std::array<double, 3> u_bare_old{mx * inv_rho, my * inv_rho,
+                                           mz * inv_rho};
+    const std::array<double, 3> u_bare_new{u_bare_old[0] * dt_ratio,
+                                           u_bare_old[1] * dt_ratio,
+                                           u_bare_old[2] * dt_ratio};
+
+    std::array<double, d3q19_directions> f_new{};
+    std::array<double, d3q19_directions> feq_new{};
+    bool any_negative = false;
+    for (std::size_t q = 0; q < d3q19_directions; ++q) {
+      const double f_old = f_[q * n + idx];
+      const double feq_old = d3q19_equilibrium(q, rho, u_bare_old);
+      feq_new[q] = d3q19_equilibrium(q, rho, u_bare_new);
+      f_new[q] = feq_new[q] + neq_scale * (f_old - feq_old);
+      if (f_new[q] < 0.0) any_negative = true;
+    }
+
+    if (any_negative) {
+      double alpha = 1.0;
+      for (std::size_t q = 0; q < d3q19_directions; ++q) {
+        if (f_new[q] < 0.0 && feq_new[q] >= 0.0) {
+          const double denom = feq_new[q] - f_new[q];
+          if (denom > 0.0) alpha = std::min(alpha, feq_new[q] / denom);
+        }
+      }
+      alpha = std::clamp(alpha, 0.0, 1.0);
+      for (std::size_t q = 0; q < d3q19_directions; ++q) {
+        f_new[q] = feq_new[q] + alpha * (f_new[q] - feq_new[q]);
+      }
+    }
+
+    for (std::size_t q = 0; q < d3q19_directions; ++q)
+      f_[q * n + idx] = f_new[q];
+    rho_[idx] = rho;
+    ux_[idx] *= dt_ratio;
+    uy_[idx] *= dt_ratio;
+    uz_[idx] *= dt_ratio;
+  }
+
+  units_ = next_units;
+  omega_plus_ = 1.0 / units_.tau_plus();
+  omega_minus_ = 1.0 / units_.tau_minus();
+}
+
 }  // namespace lbm

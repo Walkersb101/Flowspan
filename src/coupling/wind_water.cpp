@@ -335,7 +335,7 @@ void WindWaterfallSimulation::sync_cube_water_to_air() {
   }
 }
 
-void WindWaterfallSimulation::apply_air_drag_to_cube() {
+void WindWaterfallSimulation::apply_air_drag_to_cube(float dt) {
   if (options_.drag_coefficient <= 0.0f) return;
   const int outlet_idx = outlet_domain_index();
   for (int d = 0; d < outlet_idx; ++d) {
@@ -384,7 +384,7 @@ void WindWaterfallSimulation::apply_air_drag_to_cube() {
       const float rel_z = u_air[2] - p.vz[idx];
       const float rel_speed =
           std::sqrt(rel_x * rel_x + rel_y * rel_y + rel_z * rel_z);
-      const float factor = options_.drag_coefficient * rel_speed * flip_dt_;
+      const float factor = options_.drag_coefficient * rel_speed * dt;
       const float alpha = factor / (1.0f + factor);
       p.vx[idx] += alpha * rel_x;
       p.vy[idx] += alpha * rel_y;
@@ -393,12 +393,45 @@ void WindWaterfallSimulation::apply_air_drag_to_cube() {
   }
 }
 
-void WindWaterfallSimulation::step(float target_dt) {
+double WindWaterfallSimulation::step(float target_dt) {
   const double window_dt = (target_dt > 0.0f && std::isfinite(target_dt))
                                ? static_cast<double>(target_dt)
                                : static_cast<double>(flip_dt_);
   // 1. Emit new waterfall markers at the source in Domain 0.
   total_emitted_ += sim::emit_particles(chimera_.domain(0).particles, source_);
+
+  // 1b. Mach-adaptive LBM acoustic rescaling with hysteresis: halve dt_lbm
+  //     (doubling c_s and LBM substeps) if Ma exceeds kLbmScaleDownMach while
+  //     tau_plus remains safely above kLbmMinTauPlus, and double back after
+  //     kLbmCalmHysteresisFrames calm steps.
+  constexpr double kLbmScaleDownMach = 0.16;
+  constexpr double kLbmScaleUpMach = 0.05;
+  constexpr double kLbmMinTauPlus = 0.51;
+  constexpr int kMaxLbmDtHalvings = 2;
+  constexpr int kLbmCalmHysteresisFrames = 20;
+  const double cur_mach =
+      air_.diagnostics().max_speed_lb * std::sqrt(lbm::inv_cs_squared);
+  const double cur_lbm_dt = air_.level(0).units().dt_s;
+  if (cur_mach > kLbmScaleDownMach && lbm_dt_halvings_ < kMaxLbmDtHalvings) {
+    lbm::LbmUnits candidate = air_.level(0).units();
+    candidate.dt_s = 0.5 * cur_lbm_dt;
+    if (candidate.tau_plus() >= kLbmMinTauPlus) {
+      air_.rescale_dt(candidate.dt_s);
+      time_coordinator_.set_fixed_dt(lbm_node_id_, candidate.dt_s);
+      ++lbm_dt_halvings_;
+    }
+    lbm_calm_frames_ = 0;
+  } else if (cur_mach < kLbmScaleUpMach && lbm_dt_halvings_ > 0) {
+    if (++lbm_calm_frames_ >= kLbmCalmHysteresisFrames) {
+      const double next_dt = 2.0 * cur_lbm_dt;
+      air_.rescale_dt(next_dt);
+      time_coordinator_.set_fixed_dt(lbm_node_id_, next_dt);
+      --lbm_dt_halvings_;
+      lbm_calm_frames_ = 0;
+    }
+  } else {
+    lbm_calm_frames_ = 0;
+  }
 
   // 2. Negotiate synchronized substeps between fixed-dt LBM and adaptive FLIP.
   constexpr float kFlipCflTarget = 0.8f;
@@ -427,7 +460,7 @@ void WindWaterfallSimulation::step(float target_dt) {
     air_.step(options_.wind_accel_ms2);
 
   // 4. Apply aerodynamic wind drag onto free-surface water markers.
-  apply_air_drag_to_cube();
+  apply_air_drag_to_cube(static_cast<float>(plan.window.duration_seconds()));
 
   // 5. Advance the Chimera water system over the negotiated adaptive substeps.
   for (int s = 0; s < flip_plan.substeps; ++s) {
@@ -478,6 +511,7 @@ void WindWaterfallSimulation::step(float target_dt) {
   // 5. Drain markers reaching the sink at the end of the outlet pipe.
   total_drained_ += sim::drain_particles(
       chimera_.domain(outlet_domain_index()).particles, sink_);
+  return plan.window.duration_seconds();
 }
 
 WindWaterDiagnostics WindWaterfallSimulation::diagnostics() const {

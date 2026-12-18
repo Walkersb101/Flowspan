@@ -606,4 +606,16 @@ LbmDiagnostics LbmNestedGrid::diagnostics() const {
   return total;
 }
 
+void LbmNestedGrid::rescale_dt(double new_base_dt_s) {
+  // Validate level 0 first (under acoustic scaling, finer levels have larger
+  // nu_lb = nu * dt / dx^2 = 2^depth * nu_lb_0, so level 0 is the tightest
+  // tau_plus bound).
+  levels_[0].solver->rescale_dt(new_base_dt_s);
+  for (std::size_t idx = 1; idx < levels_.size(); ++idx) {
+    const double level_dt =
+        new_base_dt_s / static_cast<double>(1 << levels_[idx].depth);
+    levels_[idx].solver->rescale_dt(level_dt);
+  }
+}
+
 }  // namespace lbm

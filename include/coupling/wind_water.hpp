@@ -91,7 +91,7 @@ class WindWaterfallSimulation {
                           sim::ParticleSource source, sim::ParticleSink sink,
                           float flip_dt, WindWaterOptions options = {});
 
-  void step(float target_dt = -1.0f);
+  double step(float target_dt = -1.0f);
 
   int outlet_domain_index() const {
     return static_cast<int>(chimera_.domain_count()) - 1;
@@ -136,11 +136,13 @@ class WindWaterfallSimulation {
   int last_lbm_substeps_ = 1;
   double last_flip_step_dt_s_ = 0.0;
   bool last_substep_cap_hit_ = false;
+  int lbm_dt_halvings_ = 0;
+  int lbm_calm_frames_ = 0;
   std::size_t total_emitted_ = 0;
   std::size_t total_drained_ = 0;
 
   void sync_cube_water_to_air();
-  void apply_air_drag_to_cube();
+  void apply_air_drag_to_cube(float dt);
 };
 
 }  // namespace coupling
