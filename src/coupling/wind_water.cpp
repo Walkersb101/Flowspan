@@ -562,9 +562,29 @@ void WindWaterfallSimulation::update_spray(float dt) {
         continue;
       const auto hash =
           static_cast<std::uint32_t>(i + frame + d) * lifetime_hash_multiplier;
-      const float lifetime_fraction = static_cast<float>(
-          double(hash) / std::numeric_limits<std::uint32_t>::max());
-      spray_.append(world_pos, spec.transform.vector_to_world(velocity),
+      const auto hash_x = hash * 1664525u + 1013904223u;
+      const auto hash_z = hash_x * 1664525u + 1013904223u;
+      const float inv_u32 =
+          1.0f / static_cast<float>(std::numeric_limits<std::uint32_t>::max());
+      const float lifetime_fraction = static_cast<float>(hash) * inv_u32;
+      const float spread_x = (static_cast<float>(hash_x) * inv_u32 - 0.5f);
+      const float spread_z = (static_cast<float>(hash_z) * inv_u32 - 0.5f);
+      const float speed = std::hypot(velocity[0], velocity[1], velocity[2]);
+      auto world_vel = spec.transform.vector_to_world(velocity);
+      // Impact splash ejection: redirect a fraction of impact speed upward and
+      // laterally so waterfall mist billows into the LBM air stream.
+      constexpr float kMinUpwardSplashFactor = 0.35f;
+      constexpr float kMaxUpwardSplashBonus = 0.55f;
+      constexpr float kLateralSpreadFactor = 0.75f;
+      const float upward_kick =
+          (kMinUpwardSplashFactor + kMaxUpwardSplashBonus * lifetime_fraction) *
+          speed;
+      world_vel[0] =
+          0.4f * world_vel[0] + spread_x * kLateralSpreadFactor * speed;
+      world_vel[1] = std::max(0.0f, world_vel[1]) + upward_kick;
+      world_vel[2] =
+          0.4f * world_vel[2] + spread_z * kLateralSpreadFactor * speed;
+      spray_.append(world_pos, world_vel,
                     droplet_radius_cells * spec.lattice.spacing,
                     std::lerp(options.min_lifetime_s, options.max_lifetime_s,
                               lifetime_fraction));
