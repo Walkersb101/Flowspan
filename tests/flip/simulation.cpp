@@ -50,6 +50,32 @@ TEST_CASE("Gravity updates velocity before advection", "[simulation]") {
                Catch::Matchers::WithinAbs(y0 - 9.81f * dt * dt, 2e-5));
 }
 
+TEST_CASE("Configured gravity controls free fall and the CFL estimate",
+          "[simulation][flip]") {
+  flip::Simulation simulation(8);
+  const float h = simulation.grid.cells.spacing;
+  const float center = 4.5f * h;
+  simulation.reset({{4 * h, 4 * h, 4 * h}, {h, h, h}, {}, {1, 1, 1}});
+  constexpr float dt = 0.01f;
+  simulation.gravity = {0.0f, 0.0f, 0.0f};
+  CHECK(std::isinf(simulation.cfl_dt()));
+  simulation.step(dt);
+  CHECK(simulation.particles.x[0] == center);
+  CHECK(simulation.particles.y[0] == center);
+  CHECK(simulation.particles.z[0] == center);
+  CHECK(simulation.diagnostics().max_speed == 0.0f);
+
+  simulation.gravity = {1.0f, -2.0f, 2.0f};
+  CHECK_THAT(simulation.cfl_dt(),
+             Catch::Matchers::WithinAbs(0.8f * h / std::sqrt(3.0f * h), 1e-6));
+  simulation.step(dt);
+  CHECK_THAT(simulation.particles.vx[0], Catch::Matchers::WithinAbs(dt, 1e-6));
+  CHECK_THAT(simulation.particles.vy[0],
+             Catch::Matchers::WithinAbs(-2 * dt, 1e-6));
+  CHECK_THAT(simulation.particles.vz[0],
+             Catch::Matchers::WithinAbs(2 * dt, 1e-6));
+}
+
 TEST_CASE("RK4 grid advection preserves circular streamlines", "[simulation]") {
   flip::Simulation simulation;
   const float h = simulation.grid.cells.spacing;

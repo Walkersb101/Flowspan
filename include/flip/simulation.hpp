@@ -20,6 +20,8 @@ enum class CellType { air, fluid };
 
 enum class TransferMode { flip, apic };
 
+inline constexpr std::array<float, 3> earth_gravity_ms2{0.0f, -9.81f, 0.0f};
+
 struct MacGrid {
   // Unit cube, x-fastest indexing. Face velocities and cell-centered pressure.
   static constexpr int resolution = 32;
@@ -84,6 +86,8 @@ class Simulation {
   StepTimings timings;
   TransferMode transfer_mode = TransferMode::flip;
   float flip_ratio = 0.95f;
+  // Body acceleration in grid coordinates, in m/s².
+  std::array<float, 3> gravity = earth_gravity_ms2;
   float vorticity_confinement = 0.0f;
   explicit Simulation(int resolution = MacGrid::resolution);
   explicit Simulation(sim::Lattice3D geometry) : grid(geometry) {}
@@ -92,8 +96,8 @@ class Simulation {
   const Scenario &scenario() const { return initial; }
   void step(float dt);
   Diagnostics diagnostics() const;
-  // Maximum stable timestep for the given target CFL number, bounded below by
-  // the gravity wave speed sqrt(|g| * h).
+  // CFL timestep using the larger of particle speed and sqrt(|g| * h).
+  // Returns infinity when both speeds are zero.
   float cfl_dt(float cfl_target = 0.8f) const;
   float cfl_number(float dt) const;
 

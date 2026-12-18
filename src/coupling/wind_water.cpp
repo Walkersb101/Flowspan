@@ -400,10 +400,7 @@ double WindWaterfallSimulation::step(float target_dt) {
   const double window_dt = (target_dt > 0.0f && std::isfinite(target_dt))
                                ? static_cast<double>(target_dt)
                                : static_cast<double>(flip_dt_);
-  // 1. Emit new waterfall markers at the source in Domain 0.
-  total_emitted_ += sim::emit_particles(chimera_.domain(0).particles, source_);
-
-  // 1b. Mach-adaptive LBM acoustic rescaling with hysteresis: halve dt_lbm
+  // 1. Mach-adaptive LBM acoustic rescaling with hysteresis: halve dt_lbm
   //     (doubling c_s and LBM substeps) if Ma exceeds kLbmScaleDownMach while
   //     tau_plus remains safely above kLbmMinTauPlus, and double back after
   //     kLbmCalmHysteresisFrames calm steps.
@@ -517,6 +514,15 @@ double WindWaterfallSimulation::step(float target_dt) {
   // 5. Drain markers reaching the sink at the end of the outlet pipe.
   total_drained_ += sim::drain_particles(
       chimera_.domain(outlet_domain_index()).particles, sink_);
+  // Credit the LBM ticks that define the synchronized window. This avoids
+  // subtracting absolute timestamps and includes the new markers in the next
+  // window's CFL estimate.
+  emit_accumulator_s_ += lbm_plan.substeps * air_.level(0).units().dt_s;
+  while (emit_accumulator_s_ >= flip_dt_) {
+    total_emitted_ +=
+        sim::emit_particles(chimera_.domain(0).particles, source_);
+    emit_accumulator_s_ -= flip_dt_;
+  }
   return plan.window.duration_seconds();
 }
 

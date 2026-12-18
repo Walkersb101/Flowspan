@@ -136,6 +136,7 @@ class WindWaterfallSimulation {
   int lbm_node_id_ = -1;
   int flip_node_id_ = -1;
   double sim_time_s_ = 0.0;
+  double emit_accumulator_s_ = 0.0;
   int last_flip_substeps_ = 1;
   int last_lbm_substeps_ = 1;
   double last_flip_step_dt_s_ = 0.0;

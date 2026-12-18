@@ -288,6 +288,26 @@ TEST_CASE("make_nested_chimera_specs builds 1x/2x/4x hierarchy and validates",
       std::invalid_argument);
 }
 
+TEST_CASE("Chimera transfer uses the live domain FLIP ratio",
+          "[flip][chimera]") {
+  constexpr float h = 0.05f;
+  const flip::ChimeraDomainSpec domain{sim::Lattice3D(8, 8, 8, h)};
+  const flip::ChimeraOptions options{.world_gravity = {}};
+  const auto particle_speed = [&](float ratio) {
+    flip::ChimeraSimulation chimera({domain}, options);
+    // Equal and opposite velocities at the same position deposit zero grid
+    // velocity, so PIC returns zero and pure FLIP preserves the velocities.
+    constexpr std::array<float, 3> position{4.5f * h, 4.5f * h, 4.5f * h};
+    REQUIRE(chimera.add_world_particle(position, {1.0f, 0.0f, 0.0f}) == 0);
+    REQUIRE(chimera.add_world_particle(position, {-1.0f, 0.0f, 0.0f}) == 0);
+    chimera.domain(0).flip_ratio = ratio;
+    chimera.step_window(0.004f);
+    return chimera.domain(0).diagnostics().max_speed;
+  };
+  CHECK(particle_speed(0.0f) == Catch::Approx(0.0f).margin(1e-6f));
+  CHECK(particle_speed(1.0f) == Catch::Approx(1.0f));
+}
+
 TEST_CASE("ChimeraSimulation validates ChimeraOptions fields",
           "[flip][chimera]") {
   const flip::ChimeraDomainSpec domain{

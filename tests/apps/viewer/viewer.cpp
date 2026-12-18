@@ -39,7 +39,9 @@ struct Input {
   std::string_view click{};
   std::optional<Triple<float>> origin, size, velocity;
   std::optional<Triple<int>> samples;
-  std::optional<float> dt, radius, flip_ratio;
+  std::optional<float> dt, radius, flip_ratio, vorticity;
+  std::optional<int> mode;
+  bool toggle_apic = false;
 };
 
 struct Cube {
@@ -57,6 +59,11 @@ struct Output {
   bool demo_shown = false;
   bool apply_disabled = false;
   bool step_disabled = false;
+  bool flip_ratio_disabled = false;
+  bool shows_time_step = false;
+  bool shows_particle_size = false;
+  std::optional<float> flip_ratio, vorticity;
+  std::optional<bool> apic;
   Vector3 first_vertex{}, second_vertex{};
   std::vector<Cube> cubes;
   std::vector<std::string> text;
@@ -217,12 +224,20 @@ bool SliderFloat(const char *label, float *value, float, float, const char *,
   check(name == "Time step (s)" || name == "Particle size" ||
             name == "FLIP ratio" || name == "Vorticity",
         "unexpected float slider");
-  if (name == "Vorticity") return false;
+  if (name == "Time step (s)") output().shows_time_step = true;
+  if (name == "Particle size") output().shows_particle_size = true;
+  if (name == "FLIP ratio") {
+    output().flip_ratio = *value;
+    output().flip_ratio_disabled = disabled;
+  }
+  if (name == "Vorticity") output().vorticity = *value;
   const auto &next = name == "Time step (s)"   ? input().dt
                      : name == "Particle size" ? input().radius
+                     : name == "Vorticity"     ? input().vorticity
                                                : input().flip_ratio;
-  if (next) *value = *next;
-  return next.has_value();
+  if (disabled || !next) return false;
+  *value = *next;
+  return true;
 }
 
 bool Checkbox(const char *label, bool *value) {
@@ -230,15 +245,21 @@ bool Checkbox(const char *label, bool *value) {
   check(name == "Floor grid" || name == "ImGui widget examples" ||
             name == "APIC transfer",
         "unexpected checkbox");
-  if (name == "APIC transfer") return false;
+  if (name == "APIC transfer") {
+    output().apic = *value;
+    if (input().toggle_apic) *value = !*value;
+    return input().toggle_apic;
+  }
   const bool changed =
       name == "Floor grid" ? input().grid_checkbox : input().demo_checkbox;
   if (changed) *value = !*value;
   return changed;
 }
-bool Combo(const char *label, int *, const char *const *, int, int) {
+bool Combo(const char *label, int *value, const char *const *, int, int) {
   check(std::string_view(label) == "Mode", "unexpected combo");
-  return false;
+  if (!input().mode) return false;
+  *value = *input().mode;
+  return true;
 }
 void ShowDemoWindow(bool *) { output().demo_shown = true; }
 }  // namespace ImGui
@@ -437,6 +458,41 @@ void camera_and_overlays() {
         "collapsed UI still renders scene");
 }
 
+void mode_controls() {
+  check(
+      run({.inputs =
+               {
+                   {.flip_ratio = 0.25f, .vorticity = 2.0f},
+                   {.mode = 4},
+                   {.flip_ratio = 0.5f, .vorticity = 1.0f, .toggle_apic = true},
+                   {.click = "Reset"},
+                   {},
+                   {.mode = 3},
+                   {.keys = {KEY_N}, .dt = 0.03f},
+                   {.keys = {KEY_N}},
+                   {},
+                   {.mode = 0},
+               }}) == 0,
+      "mode controls script exit");
+  const auto &f = script.outputs;
+  check(f[1].apic == true && f[1].vorticity == 4.0f && f[1].flip_ratio_disabled,
+        "waterfall controls reflect its initial APIC and vorticity settings");
+  check(f[3].apic == false && f[3].vorticity == 1.0f &&
+            f[3].flip_ratio == 0.5f && !f[3].flip_ratio_disabled,
+        "waterfall controls reflect edited settings");
+  check(f[4].apic == true && f[4].vorticity == 4.0f && f[4].flip_ratio_disabled,
+        "waterfall reset restores its scene controls");
+  check(!f[5].apic && !f[5].vorticity && !f[5].flip_ratio &&
+            !f[5].shows_time_step && !f[5].shows_particle_size,
+        "LBM hides particle and variable timestep controls");
+  check(f[6].clock_reads == 2 && f[7].clock_reads == 2 &&
+            has_text(f[8], "t = 0.00 s | 0.977 ms/step"),
+        "two single LBM steps advance by a total of 0.004 seconds");
+  check(
+      f[9].apic == false && f[9].vorticity == 2.0f && f[9].flip_ratio == 0.25f,
+      "standalone FLIP keeps its own transfer settings");
+}
+
 void smoke_paths() {
   check(run({.ready = false}) == 1 && script.outputs.empty(),
         "window initialization failure");
@@ -459,5 +515,6 @@ void smoke_paths() {
 int main() {
   editor_and_playback();
   camera_and_overlays();
+  mode_controls();
   smoke_paths();
 }

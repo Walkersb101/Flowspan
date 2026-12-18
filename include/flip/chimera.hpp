@@ -18,7 +18,7 @@ struct ChimeraDomainSpec {
 };
 
 struct ChimeraOptions {
-  std::array<float, 3> world_gravity{0.0f, -9.81f, 0.0f};
+  std::array<float, 3> world_gravity = earth_gravity_ms2;
   TransferMode transfer_mode = TransferMode::flip;
   float flip_ratio = 0.95f;
   int max_iterations = 4;

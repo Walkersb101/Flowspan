@@ -1,6 +1,7 @@
 #include "coupling/wind_water.hpp"
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/matchers/catch_matchers_floating_point.hpp>
 #include <cmath>
 
 TEST_CASE("Coupled LBM air and FLIP water stay calm at hydrostatic rest",
@@ -96,6 +97,46 @@ TEST_CASE(
   CHECK(mean_x(windy.chimera().domain(0).particles) >
         mean_x(calm.chimera().domain(0).particles) + 0.01);
   CHECK(windy.total_emitted() > 0);
+}
+
+TEST_CASE("Waterfall emission follows simulated time across window sizes",
+          "[coupling][lbm][flip]") {
+  constexpr float h = 0.05f;
+  constexpr float burst_period = 0.008f;
+  const sim::Lattice3D cube(16, 16, 10, h);
+  const flip::ChimeraDomainSpec pipe{
+      sim::Lattice3D(8, 6, 6, h),
+      sim::RigidTransform3D::translation({0.75f, 0.0f, 0.10f}),
+      1,
+  };
+  constexpr int burst_size = 2;
+  const sim::ParticleSource source{
+      {0.15f, 0.65f, 0.15f},
+      {0.10f, 0.08f, 0.20f},
+      {burst_size, 1, 1},
+  };
+  coupling::WindWaterOptions options;
+  options.lbm_substeps = 4;
+  options.wind_accel_ms2 = {};
+  constexpr int periods = 6;
+  const auto emitted = [&](float target_dt, int windows) {
+    coupling::WindWaterfallSimulation waterfall(cube, pipe, source, {},
+                                                burst_period, options);
+    double elapsed = 0.0;
+    for (int window = 0; window < windows; ++window)
+      elapsed += waterfall.step(target_dt);
+    CHECK_THAT(elapsed,
+               Catch::Matchers::WithinAbs(periods * burst_period, 1e-8));
+    return static_cast<int>(waterfall.total_emitted());
+  };
+
+  const int full = emitted(0.008f, periods);
+  const int half = emitted(0.004f, 2 * periods);
+  // A 5.5 ms request snaps to three 2 ms LBM steps.
+  const int snapped = emitted(0.0055f, 8);
+  CHECK(std::abs(full - periods * burst_size) <= burst_size);
+  CHECK(std::abs(full - half) <= burst_size);
+  CHECK(std::abs(full - snapped) <= burst_size);
 }
 
 TEST_CASE(

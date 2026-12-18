@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <limits>
 #include <ranges>
 #include <stdexcept>
 #include <utility>
@@ -122,6 +123,9 @@ void Simulation::step(float dt) {
     throw std::invalid_argument(
         "Vorticity confinement strength must be finite and non-negative");
 
+  if (!std::ranges::all_of(gravity, [](float g) { return std::isfinite(g); }))
+    throw std::invalid_argument("Gravity must be finite");
+
   double start = omp_get_wtime();
   transfer_particles_to_grid();
   grid.enforce_walls();
@@ -187,10 +191,14 @@ float Simulation::cfl_dt(float cfl_target) const {
     const double x = particles.vx[i], y = particles.vy[i], z = particles.vz[i];
     max_squared = std::max(max_squared, x * x + y * y + z * z);
   }
-  constexpr double kGravityMs2 = 9.81;
+  const double gravity_magnitude =
+      std::hypot(static_cast<double>(gravity[0]), gravity[1], gravity[2]);
+  if (!std::isfinite(gravity_magnitude))
+    throw std::invalid_argument("Gravity must be finite");
   const double h = static_cast<double>(grid.cells.spacing);
-  const double u_grav = std::sqrt(kGravityMs2 * h);
+  const double u_grav = std::sqrt(gravity_magnitude * h);
   const double u_char = std::max(std::sqrt(max_squared), u_grav);
+  if (u_char == 0.0) return std::numeric_limits<float>::infinity();
   return static_cast<float>(static_cast<double>(cfl_target) * h / u_char);
 }
 
@@ -206,18 +214,27 @@ float Simulation::cfl_number(float dt) const {
 }
 
 void Simulation::apply_gravity(float dt) {
-  // Update each interior vertical face once, even when both cells contain
-  // fluid.
+  // The positive-side cell owns each interior face. Skip the wall faces
+  // and apply the impulse when either adjacent cell is fluid.
   const auto &cells = grid.cells;
+  const std::array<int, 3> cell_strides{1, cells.nx, cells.nx * cells.ny};
+  const std::array<Field3D *, 3> faces{&grid.velocity.u, &grid.velocity.v,
+                                       &grid.velocity.w};
+  for (int axis = 0; axis < 3; ++axis) {
+    const float impulse = gravity[axis] * dt;
+    if (impulse == 0.0f) continue;
+    auto &velocity = *faces[axis];
+    const int stride = cell_strides[axis];
 #pragma omp parallel for if (particles.size() >= parallel_particle_threshold)
-  for (int k = 0; k < cells.nz; ++k)
-    for (int j = 1; j < cells.ny; ++j)
-      for (int i = 0; i < cells.nx; ++i) {
-        const auto cell = grid.pressure.index(i, j, k);
-        if (grid.cell_types[cell] == CellType::fluid ||
-            grid.cell_types[cell - cells.nx] == CellType::fluid)
-          grid.velocity.v(i, j, k) -= 9.81f * dt;
-      }
+    for (int k = (axis == 2); k < cells.nz; ++k)
+      for (int j = (axis == 1); j < cells.ny; ++j)
+        for (int i = (axis == 0); i < cells.nx; ++i) {
+          const auto cell = grid.pressure.index(i, j, k);
+          if (grid.cell_types[cell] == CellType::fluid ||
+              grid.cell_types[cell - stride] == CellType::fluid)
+            velocity(i, j, k) += impulse;
+        }
+  }
 }
 
 void Simulation::advect_particles(float dt) {

@@ -267,10 +267,6 @@ int main(int argc, char **argv) {
                  : 1.8f;
   bool wind_gust = false;
   std::string last_error;
-  if (wind_mode()) {
-    simulation.transfer_mode = flip::TransferMode::apic;
-    simulation.vorticity_confinement = 3.0f;
-  }
   flip::ChimeraWindowStats chimera_stats;
   auto draft = simulation.scenario();
   bool preview = false;
@@ -287,10 +283,7 @@ int main(int argc, char **argv) {
   float distance = chimera_mode()                ? 3.2f
                    : (lbm_mode() || wind_mode()) ? 2.4f
                                                  : 2.5f;
-  float dt = chimera_mode() ? 0.01f
-             : lbm_mode()   ? 0.002f
-             : wind_mode()  ? 0.006f
-                            : 1.0f / 120.0f;
+  float dt = chimera_mode() ? 0.01f : wind_mode() ? 0.006f : 1.0f / 120.0f;
   double accumulator = 0.0, simulation_time = 0.0, step_ms = 0.0;
   bool paused = !smoke && !capture_path, show_grid = true;
   bool show_demo = false;
@@ -337,7 +330,6 @@ int main(int argc, char **argv) {
           yaw = 0.25f;
           pitch = 0.22f;
           distance = 2.4f;
-          dt = 0.002f;
         } else if (wind_mode()) {
           wind_water = make_wind_water_scene();
           base_wind_x =
@@ -410,43 +402,40 @@ int main(int argc, char **argv) {
       }
       if (ImGui::SliderInt("CPU threads", &threads, 1, omp_get_num_procs()))
         omp_set_num_threads(threads);
-      if (ImGui::SliderFloat("Time step (s)", &dt, 1.0f / 240, 1.0f / 30,
-                             "%.5f"))
-        accumulator = 0;
-      ImGui::SliderFloat("FLIP ratio", &simulation.flip_ratio, 0, 1, "%.2f",
-                         ImGuiSliderFlags_AlwaysClamp);
-      bool use_apic = simulation.transfer_mode == flip::TransferMode::apic;
-      if (ImGui::Checkbox("APIC transfer", &use_apic)) {
-        const auto mode =
-            use_apic ? flip::TransferMode::apic : flip::TransferMode::flip;
-        simulation.transfer_mode = mode;
-        if (chimera) {
-          for (std::size_t d = 0; d < chimera->domain_count(); ++d)
-            chimera->domain(static_cast<int>(d)).transfer_mode = mode;
+      if (!lbm_mode()) {
+        if (ImGui::SliderFloat("Time step (s)", &dt, 1.0f / 240, 1.0f / 30,
+                               "%.5f"))
+          accumulator = 0;
+        auto *coupled_water = chimera_mode() ? chimera.get()
+                              : wind_mode()  ? &wind_water->chimera()
+                                             : nullptr;
+        auto &water = coupled_water ? coupled_water->domain(0) : simulation;
+        bool use_apic = water.transfer_mode == flip::TransferMode::apic;
+        const bool transfer_changed =
+            ImGui::Checkbox("APIC transfer", &use_apic);
+        if (transfer_changed)
+          water.transfer_mode =
+              use_apic ? flip::TransferMode::apic : flip::TransferMode::flip;
+        ImGui::BeginDisabled(use_apic);
+        const bool ratio_changed =
+            ImGui::SliderFloat("FLIP ratio", &water.flip_ratio, 0, 1, "%.2f",
+                               ImGuiSliderFlags_AlwaysClamp);
+        ImGui::EndDisabled();
+        const bool vorticity_changed = ImGui::SliderFloat(
+            "Vorticity", &water.vorticity_confinement, 0.0f, 10.0f, "%.1f");
+        if (coupled_water &&
+            (transfer_changed || ratio_changed || vorticity_changed)) {
+          for (std::size_t d = 1; d < coupled_water->domain_count(); ++d) {
+            auto &domain = coupled_water->domain(static_cast<int>(d));
+            domain.transfer_mode = water.transfer_mode;
+            domain.flip_ratio = water.flip_ratio;
+            domain.vorticity_confinement = water.vorticity_confinement;
+          }
         }
-        if (wind_water) {
-          for (std::size_t d = 0; d < wind_water->chimera().domain_count(); ++d)
-            wind_water->chimera().domain(static_cast<int>(d)).transfer_mode =
-                mode;
-        }
-      }
-      if (ImGui::SliderFloat("Vorticity", &simulation.vorticity_confinement,
-                             0.0f, 10.0f, "%.1f")) {
-        if (chimera) {
-          for (std::size_t d = 0; d < chimera->domain_count(); ++d)
-            chimera->domain(static_cast<int>(d)).vorticity_confinement =
-                simulation.vorticity_confinement;
-        }
-        if (wind_water) {
-          for (std::size_t d = 0; d < wind_water->chimera().domain_count(); ++d)
-            wind_water->chimera()
-                .domain(static_cast<int>(d))
-                .vorticity_confinement = simulation.vorticity_confinement;
-        }
+        ImGui::SliderFloat("Particle size", &particle_radius, 0.001f, 0.012f,
+                           "%.3f");
       }
       ImGui::Checkbox("Floor grid", &show_grid);
-      ImGui::SliderFloat("Particle size", &particle_radius, 0.001f, 0.012f,
-                         "%.3f");
       ImGui::Checkbox("ImGui widget examples", &show_demo);
       if (ImGui::CollapsingHeader("Diagnostics",
                                   ImGuiTreeNodeFlags_DefaultOpen)) {
@@ -561,15 +550,18 @@ int main(int argc, char **argv) {
         camera.target.y + distance * std::sin(pitch),
         camera.target.z + distance * std::cos(pitch) * std::cos(yaw)};
 
+    const double scheduled_dt = lbm_mode() ? lbm_solver->units().dt_s : dt;
     if (!paused)
-      accumulator += capture_path ? dt : std::min(GetFrameTime(), 0.1f);
-    if (single_step) accumulator = dt;
+      accumulator +=
+          capture_path ? scheduled_dt : std::min(GetFrameTime(), 0.1f);
+    if (single_step) accumulator = scheduled_dt;
     int substeps = 0;
     const int max_substeps = chimera_mode() || wind_mode() ? 1
                              : lbm_mode()                  ? 4
                                                            : 8;
-    while (accumulator >= dt && substeps < max_substeps) {
+    while (accumulator >= scheduled_dt && substeps < max_substeps) {
       const double start = GetTime();
+      double elapsed_dt = scheduled_dt;
       try {
         if (chimera_mode())
           chimera_stats = chimera->step_window(dt);
@@ -606,8 +598,7 @@ int main(int argc, char **argv) {
               0.4 * eddy_scale * std::sin(simulation_time * 5.0);
           wind_water->options().wind_accel_ms2[2] =
               0.7 * eddy_scale * std::cos(simulation_time * 3.7);
-          const double actual_dt = wind_water->step(dt);
-          simulation_time += static_cast<float>(actual_dt) - dt;
+          elapsed_dt = wind_water->step(dt);
         } else
           simulation.step(dt);
       } catch (const std::exception &e) {
@@ -617,8 +608,8 @@ int main(int argc, char **argv) {
         break;
       }
       step_ms = (GetTime() - start) * 1000;
-      simulation_time += dt;
-      accumulator -= dt;
+      simulation_time += elapsed_dt;
+      accumulator -= scheduled_dt;
       ++substeps;
     }
     // shortcut: discard excess wall time under load; use offline stepping for

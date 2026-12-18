@@ -344,7 +344,7 @@ inline void run_chimera_substep(
   }
 
   // 6. Grid-to-particle transfer and RK4 advection.
-  sim.transfer_grid_to_particles(options.flip_ratio);
+  sim.transfer_grid_to_particles(sim.flip_ratio);
   sim.advect_particles(dt);
 
   // 7. Solid-wall collisions and open-fringe exit parking.
