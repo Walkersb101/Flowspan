@@ -7,6 +7,7 @@
 #include <stdexcept>
 
 #include "../deposited_mass_projection.hpp"
+#include "flip/split.hpp"
 
 namespace flip::split_detail {
 
@@ -152,11 +153,13 @@ ProjectionResult LocalProjection::solve(float dt, StepExchange &exchange) {
     for (int j = 0; j < n; ++j)
       for (int i = u_begin; i < u_end; ++i)
         local_deposited += grid.weight.u(i, j, k);
+  const std::array convergence_packet{double(count), local_rhs_sum,
+                                      local_rhs_abs, local_max_residual,
+                                      local_deposited};
+  static_assert(convergence_packet.size() <= split_convergence_doubles);
   const auto [peer_count_d, peer_rhs_sum, peer_rhs_abs, peer_max_residual,
               peer_deposited] =
-      exchange.swap(Stage::convergence,
-                    std::array{double(count), local_rhs_sum, local_rhs_abs,
-                               local_max_residual, local_deposited});
+      exchange.swap(Stage::convergence, convergence_packet);
   require_finite(peer_count_d, "Nonfinite split pressure source");
   require_finite(peer_rhs_sum, "Nonfinite split pressure source");
   require_finite(peer_rhs_abs, "Nonfinite split pressure source");

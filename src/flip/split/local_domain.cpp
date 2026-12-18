@@ -69,12 +69,13 @@ void LocalDomain::step(float dt, Exchange &transport) {
     auto [next, next_ids] =
         migrate_markers(owned, particle_ids, is_left, exchange);
 
+    const std::array diagnostics_packet{
+        divergence,  mismatch,    projected.volume, projected.impulse,
+        momentum[0], momentum[1], momentum[2]};
+    static_assert(diagnostics_packet.size() <= split_diagnostics_doubles);
     const auto [peer_div, peer_mismatch, peer_flux, peer_impulse, peer_x,
                 peer_y, peer_z] =
-        exchange.swap(Stage::diagnostics,
-                      std::array{divergence, mismatch, projected.volume,
-                                 projected.impulse, momentum[0], momentum[1],
-                                 momentum[2]});
+        exchange.swap(Stage::diagnostics, diagnostics_packet);
     const double maximum = std::max(divergence, peer_div);
     if (!std::isfinite(maximum))
       throw std::runtime_error("Nonfinite result in split timestep");

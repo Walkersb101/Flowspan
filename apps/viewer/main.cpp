@@ -266,6 +266,7 @@ int main(int argc, char **argv) {
       wind_water ? static_cast<float>(wind_water->options().wind_accel_ms2[0])
                  : 1.8f;
   bool wind_gust = false;
+  std::string last_error;
   if (wind_mode()) {
     simulation.transfer_mode = flip::TransferMode::apic;
     simulation.vorticity_confinement = 3.0f;
@@ -487,6 +488,10 @@ int main(int argc, char **argv) {
                       d.max_air_mach);
           ImGui::Text("Emitted: %zu | Drained: %zu",
                       wind_water->total_emitted(), wind_water->total_drained());
+          if (!last_error.empty()) {
+            ImGui::TextColored({1.0f, 0.35f, 0.35f, 1.0f}, "Error: %s",
+                               last_error.c_str());
+          }
         } else {
           const auto diagnostics = simulation.diagnostics();
           ImGui::Text("Max particle speed: %.4f units/s",
@@ -531,6 +536,7 @@ int main(int argc, char **argv) {
       simulation_time = 0;
       accumulator = 0;
       step_ms = 0;
+      last_error.clear();
     }
     if (!io.WantCaptureMouse && IsMouseButtonDown(MOUSE_BUTTON_RIGHT)) {
       const auto delta = GetMouseDelta();
@@ -559,10 +565,17 @@ int main(int argc, char **argv) {
         else if (lbm_mode())
           lbm_solver->step({0.8, 0.0, 0.0});
         else if (wind_mode()) {
-          constexpr double kGustPeakBonusMs2 = 8.0;
+          // Weakly-compressible D3Q19 LBM requires Ma < 0.30; taper body-force
+          // driving smoothly to zero as air approaches kLbmSafeMach so neither
+          // the slider nor a gust can drive the lattice supersonic.
+          constexpr double kLbmSafeMach = 0.16;
+          constexpr double kGustPeakBonusMs2 = 3.0;
           constexpr double kGustPeriodS = 1.6;
           constexpr double kGustDutyExponent = 6.0;
           constexpr double kTwoPi = 6.283185307179586;
+          const double air_mach = wind_water->diagnostics().max_air_mach;
+          const double mach_headroom =
+              std::clamp(1.0 - air_mach / kLbmSafeMach, 0.0, 1.0);
           const double gust_env =
               wind_gust
                   ? std::pow(0.5 * (1.0 + std::sin(kTwoPi * simulation_time /
@@ -571,9 +584,10 @@ int main(int argc, char **argv) {
                   : 0.0;
           const double wind_dir = base_wind_x >= 0.0f ? 1.0 : -1.0;
           wind_water->options().wind_accel_ms2[0] =
-              double(base_wind_x) + wind_dir * kGustPeakBonusMs2 * gust_env;
-          // Gentle 3D gust perturbation in y/z to seed Kelvin-Helmholtz eddies.
-          const double eddy_scale = 1.0 + 2.0 * gust_env;
+              (double(base_wind_x) + wind_dir * kGustPeakBonusMs2 * gust_env) *
+              mach_headroom;
+          // Gentle 3D eddy perturbation in y/z to seed Kelvin-Helmholtz eddies.
+          const double eddy_scale = (1.0 + gust_env) * mach_headroom;
           wind_water->options().wind_accel_ms2[1] =
               0.4 * eddy_scale * std::sin(simulation_time * 5.0);
           wind_water->options().wind_accel_ms2[2] =
@@ -581,7 +595,8 @@ int main(int argc, char **argv) {
           wind_water->step();
         } else
           simulation.step(dt);
-      } catch (const std::exception &) {
+      } catch (const std::exception &e) {
+        last_error = e.what();
         paused = true;
         accumulator = 0;
         break;

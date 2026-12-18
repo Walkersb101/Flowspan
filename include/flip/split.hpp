@@ -7,6 +7,10 @@
 
 namespace flip {
 
+// Maximum double counts carried in split-domain MPI exchange packets.
+inline constexpr std::size_t split_convergence_doubles = 5;
+inline constexpr std::size_t split_diagnostics_doubles = 7;
+
 // One half of the unit tank. Positions are in world coordinates, and the
 // right domain owns particles on the seam. IDs retain the initial input order.
 class LocalDomain {
