@@ -15,6 +15,7 @@
 #include "flip/chimera.hpp"
 #include "flip/simulation.hpp"
 #include "lbm/solver.hpp"
+#include "sim/scene_config.hpp"
 
 namespace {
 void draw_particles(const flip::Particles &p, float radius,
@@ -190,42 +191,9 @@ void draw_lbm_field(const lbm::LbmSolver &solver, bool draw_obstacle,
 }
 
 std::unique_ptr<coupling::WindWaterfallSimulation> make_wind_water_scene() {
-  constexpr float h = 0.0416667f;
-  constexpr float outlet_pipe_tilt_rad = -std::numbers::pi_v<float> / 12.0f;
-  constexpr float funnel_left_height_m = 0.28f;
-  const sim::Lattice3D main_cube(24, 24, 16, h);  // 1.0 x 1.0 x 0.667 m
-  const flip::ChimeraDomainSpec outlet_pipe{
-      sim::Lattice3D(12, 8, 8, h),
-      sim::RigidTransform3D::rotation_z(outlet_pipe_tilt_rad,
-                                        {0.95f, 0.02f, 0.1667f}),
-      1,
-  };
-  const sim::ParticleSource source{
-      {0.18f, 0.86f, 0.18f},
-      {0.12f, 0.08f, 0.28f},
-      {4, 3, 6},
-      {0.0f, -0.6f, 0.0f},
-      20000,
-  };
-  const sim::ParticleSink sink{{0.35f, 0.0f, 0.0f}, {0.15f, 0.34f, 0.34f}};
-  coupling::WindWaterOptions opts;
-  opts.lbm_substeps = 4;
-  opts.air_kinematic_viscosity_m2_s = 0.01;
-  opts.wind_accel_ms2 = {1.8, 0.0, 0.0};
-  opts.drag_coefficient = 2.2f;
-  opts.funnel_left_height_m = funnel_left_height_m;
-  auto sim = std::make_unique<coupling::WindWaterfallSimulation>(
-      main_cube, outlet_pipe, source, sink, 0.007f, opts);
-  for (std::size_t d = 0; d < sim->chimera().domain_count(); ++d) {
-    auto &dom = sim->chimera().domain(static_cast<int>(d));
-    dom.transfer_mode = flip::TransferMode::apic;
-    dom.vorticity_confinement = 4.0f;
-  }
-  // Adaptive 2:1 nested LBM patch around the waterfall splash zone & funnel
-  // bottom (48x48x32 effective air resolution where water impacts and exits).
-  sim->add_air_refinement_region({0.25f, 0.06f, 0.14f}, {0.90f, 0.46f, 0.52f},
-                                 2, 1);
-  return sim;
+  return std::make_unique<coupling::WindWaterfallSimulation>(
+      coupling::WindWaterfallSimulation::from_scene_config(
+          sim::SceneConfig::wind_waterfall()));
 }
 
 }  // namespace
@@ -283,7 +251,9 @@ int main(int argc, char **argv) {
   float distance = chimera_mode()                ? 3.2f
                    : (lbm_mode() || wind_mode()) ? 2.4f
                                                  : 2.5f;
-  float dt = chimera_mode() ? 0.01f : wind_mode() ? 0.006f : 1.0f / 120.0f;
+  float dt = chimera_mode() ? 0.01f
+             : wind_mode()  ? wind_water->frame_dt_s()
+                            : 1.0f / 120.0f;
   double accumulator = 0.0, simulation_time = 0.0, step_ms = 0.0;
   bool paused = !smoke && !capture_path, show_grid = true;
   bool show_demo = false;
@@ -338,7 +308,7 @@ int main(int argc, char **argv) {
           yaw = 0.25f;
           pitch = 0.22f;
           distance = 2.4f;
-          dt = 0.008f;
+          dt = wind_water->frame_dt_s();
           particle_radius = 0.01f;
         } else {
           simulation.reset();
@@ -654,16 +624,26 @@ int main(int argc, char **argv) {
         draw_lbm_field(wind_water->nested_air().level(lvl), false,
                        Color{230, 110, 245, 255}, 3);
       }
+      const auto &main_water = wind_water->chimera().spec(0);
       const float funnel_h = wind_water->options().funnel_left_height_m;
       if (funnel_h > 0.0f) {
-        const auto &lat = wind_water->air().lattice();
+        const auto &lat = main_water.lattice;
+        const auto point = [&](float x, float y, float z) {
+          const auto [wx, wy, wz] = main_water.transform.point_to_world(
+              {lat.origin[0] + x, lat.origin[1] + y, lat.origin[2] + z});
+          return Vector3{wx, wy, wz};
+        };
         const float lx = lat.nx * lat.spacing;
         const float lz = lat.nz * lat.spacing;
+        const auto left_front = point(0.0f, funnel_h, 0.0f);
+        const auto left_back = point(0.0f, funnel_h, lz);
+        const auto right_front = point(lx, 0.0f, 0.0f);
+        const auto right_back = point(lx, 0.0f, lz);
         constexpr Color funnel_color{180, 195, 215, 255};
-        DrawLine3D({0.0f, funnel_h, 0.0f}, {lx, 0.0f, 0.0f}, funnel_color);
-        DrawLine3D({0.0f, funnel_h, lz}, {lx, 0.0f, lz}, funnel_color);
-        DrawLine3D({0.0f, funnel_h, 0.0f}, {0.0f, funnel_h, lz}, funnel_color);
-        DrawLine3D({lx, 0.0f, 0.0f}, {lx, 0.0f, lz}, funnel_color);
+        DrawLine3D(left_front, right_front, funnel_color);
+        DrawLine3D(left_back, right_back, funnel_color);
+        DrawLine3D(left_front, left_back, funnel_color);
+        DrawLine3D(right_front, right_back, funnel_color);
       }
       const int outlet_idx = wind_water->outlet_domain_index();
       for (int d = 1; d < outlet_idx; ++d) {
@@ -688,10 +668,7 @@ int main(int argc, char **argv) {
                                    particle_radius, col);
       }
       const auto &src = wind_water->source();
-      DrawCubeWires({src.origin[0] + src.size[0] * 0.5f,
-                     src.origin[1] + src.size[1] * 0.5f,
-                     src.origin[2] + src.size[2] * 0.5f},
-                    src.size[0], src.size[1], src.size[2], GREEN);
+      draw_transformed_box(src.origin, src.size, main_water.transform, GREEN);
       const auto &snk = wind_water->sink();
       draw_transformed_box(snk.origin, snk.size,
                            wind_water->chimera().spec(outlet_idx).transform,

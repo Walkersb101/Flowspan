@@ -3,6 +3,9 @@
 #include <algorithm>
 #include <cmath>
 #include <stdexcept>
+#include <utility>
+
+#include "sim/scene_config.hpp"
 
 namespace coupling {
 namespace {
@@ -231,14 +234,23 @@ WindWaterfallSimulation::WindWaterfallSimulation(
     std::vector<flip::ChimeraDomainSpec> water_domains,
     sim::ParticleSource source, sim::ParticleSink sink, float flip_dt,
     WindWaterOptions options)
+    : WindWaterfallSimulation(water_domains, water_domains.at(0).lattice,
+                              source, sink, flip_dt, options, {}) {}
+
+WindWaterfallSimulation::WindWaterfallSimulation(
+    std::vector<flip::ChimeraDomainSpec> water_domains,
+    sim::Lattice3D air_lattice, sim::ParticleSource source,
+    sim::ParticleSink sink, float flip_dt, WindWaterOptions options,
+    flip::ChimeraOptions chimera_options)
     : main_lattice_(water_domains.at(0).lattice),
       flip_dt_(flip_dt),
       options_(options),
       source_(source),
       sink_(sink),
-      chimera_(std::move(water_domains)),
-      air_(main_lattice_, make_air_units(main_lattice_, flip_dt_, options_)) {
-  const int nx = main_lattice_.nx, ny = main_lattice_.ny, nz = main_lattice_.nz;
+      chimera_(std::move(water_domains), chimera_options),
+      air_(air_lattice, make_air_units(air_lattice, flip_dt_, options_)) {
+  const auto [nx, ny, nz] =
+      std::array{air_lattice.nx, air_lattice.ny, air_lattice.nz};
   for (int k = 0; k < nz; ++k) {
     for (int j = 0; j < ny; ++j) {
       for (int i = 0; i < nx; ++i) {
@@ -265,73 +277,118 @@ WindWaterfallSimulation::WindWaterfallSimulation(
   last_flip_step_dt_s_ = static_cast<double>(flip_dt_);
 }
 
-void WindWaterfallSimulation::sync_cube_water_to_air() {
-  const int nx = main_lattice_.nx, ny = main_lattice_.ny, nz = main_lattice_.nz;
-  const auto &grid = chimera_.domain(0).grid;
-  auto &base_air = air_.level(0);
-  const auto clamp_wall_vel = [](double vx, double vy, double vz,
-                                 double max_speed) -> std::array<double, 3> {
-    const double s2 = vx * vx + vy * vy + vz * vz;
-    if (s2 <= max_speed * max_speed) return {vx, vy, vz};
-    const double scale = max_speed / std::sqrt(s2);
-    return {vx * scale, vy * scale, vz * scale};
-  };
-  constexpr double max_wall_speed_lb = 0.10;
-  const double max_wall_ms =
-      max_wall_speed_lb * base_air.units().dx_m / base_air.units().dt_s;
-  water_solid_mask_.resize(static_cast<std::size_t>(air_.level_count()));
-  const auto sync_cell = [&](lbm::LbmSolver &level, std::uint8_t &water_solid,
-                             int i, int j, int k, int ci, int cj, int ck) {
-    if (grid.cell_types[main_lattice_.index(ci, cj, ck)] ==
-        flip::CellType::fluid) {
-      if (!water_solid && level.cell_state(i, j, k) == lbm::CellState::solid)
-        return;
-      const double vx = half_cell * (grid.velocity.u(ci, cj, ck) +
-                                     grid.velocity.u(ci + 1, cj, ck));
-      const double vy = half_cell * (grid.velocity.v(ci, cj, ck) +
-                                     grid.velocity.v(ci, cj + 1, ck));
-      const double vz = half_cell * (grid.velocity.w(ci, cj, ck) +
-                                     grid.velocity.w(ci, cj, ck + 1));
-      level.set_solid(i, j, k, clamp_wall_vel(vx, vy, vz, max_wall_ms));
-      water_solid = 1;
-    } else if (water_solid) {
-      level.refill_fluid_cell(i, j, k);
-      water_solid = 0;
-    }
-  };
-  auto &base_mask = water_solid_mask_[0];
-  base_mask.resize(main_lattice_.size(), 0);
-  for (int k = 1; k < nz - 1; ++k) {
-    for (int j = 1; j < ny - 1; ++j) {
-      for (int i = 0; i < nx; ++i) {
-        sync_cell(base_air, base_mask[main_lattice_.index(i, j, k)], i, j, k, i,
-                  j, k);
-      }
-    }
+WindWaterfallSimulation WindWaterfallSimulation::from_scene_config(
+    const sim::SceneConfig &cfg) {
+  cfg.validate();
+  if (cfg.fluid_domains.size() < 2 || cfg.air_domains.size() != 1 ||
+      cfg.sources.size() != 1 || cfg.sinks.size() != 1) {
+    throw std::invalid_argument(
+        "Wind waterfall requires at least two water domains and exactly one "
+        "air domain, source, and sink");
   }
-  // Mirror moving water obstacles onto any nested fine LBM levels (keeping a
-  // 2-cell margin from the fine patch's prolongation boundary shell so moving
-  // water does not pinch the coarse-to-fine overlap).
-  const float h0 = main_lattice_.spacing;
-  for (int lvl = 1; lvl < air_.level_count(); ++lvl) {
-    auto &fine = air_.level(lvl);
-    const auto &flat = fine.lattice();
-    const float hf = flat.spacing;
-    auto &fine_mask = water_solid_mask_[static_cast<std::size_t>(lvl)];
-    fine_mask.resize(flat.size(), 0);
-    for (int k = 2; k < flat.nz - 2; ++k) {
-      const float wz = flat.origin[2] + (float(k) + half_cell) * hf;
-      const int ck = std::clamp(
-          static_cast<int>((wz - main_lattice_.origin[2]) / h0), 0, nz - 1);
-      for (int j = 2; j < flat.ny - 2; ++j) {
-        const float wy = flat.origin[1] + (float(j) + half_cell) * hf;
-        const int cj = std::clamp(
-            static_cast<int>((wy - main_lattice_.origin[1]) / h0), 0, ny - 1);
-        for (int i = 2; i < flat.nx - 2; ++i) {
-          const float wx = flat.origin[0] + (float(i) + half_cell) * hf;
-          const int ci = std::clamp(
-              static_cast<int>((wx - main_lattice_.origin[0]) / h0), 0, nx - 1);
-          sync_cell(fine, fine_mask[flat.index(i, j, k)], i, j, k, ci, cj, ck);
+
+  std::vector<flip::ChimeraDomainSpec> water_domains;
+  water_domains.reserve(cfg.fluid_domains.size());
+  for (const auto &domain : cfg.fluid_domains) {
+    water_domains.push_back(
+        {domain.lattice, domain.transform, domain.substeps_per_window});
+  }
+
+  const auto &air = cfg.air_domains.front();
+  WindWaterfallSimulation simulation(
+      std::move(water_domains), air.lattice, cfg.sources.front(),
+      cfg.sinks.front(), cfg.frame_dt_s,
+      WindWaterOptions{
+          .lbm_substeps = air.lbm_substeps,
+          .wind_accel_ms2 = air.wind_accel_ms2,
+          .drag_coefficient = cfg.coupling.drag_coefficient,
+          .funnel_left_height_m = cfg.coupling.funnel_left_height_m,
+          .air_kinematic_viscosity_m2_s = air.kinematic_viscosity_m2_s,
+          .air_smagorinsky_cs = air.smagorinsky_cs,
+          .water_flip_ratio = cfg.fluid_domains.front().flip_ratio,
+      },
+      flip::ChimeraOptions{.world_gravity = cfg.gravity_ms2});
+  for (std::size_t d = 0; d < cfg.fluid_domains.size(); ++d) {
+    const auto &domain = cfg.fluid_domains[d];
+    const auto idx = static_cast<int>(d);
+    auto &water = simulation.chimera_.domain(idx);
+    water.gravity = domain.transform.vector_to_local(cfg.gravity_ms2);
+    water.transfer_mode =
+        domain.use_apic ? flip::TransferMode::apic : flip::TransferMode::flip;
+    water.flip_ratio = domain.flip_ratio;
+    water.vorticity_confinement = domain.vorticity_confinement;
+  }
+
+  for (const auto &region : air.nested_regions) {
+    simulation.add_air_refinement_region(region.world_min, region.world_max,
+                                         region.refinement_factor,
+                                         region.buffer_cells);
+  }
+  return simulation;
+}
+
+void WindWaterfallSimulation::sync_cube_water_to_air() {
+  const auto &grid = chimera_.domain(0).grid;
+  const auto &transform = chimera_.spec(0).transform;
+  const auto &units = air_.level(0).units();
+  constexpr double max_wall_speed_lb = 0.10;
+  const double max_wall_ms = max_wall_speed_lb * units.dx_m / units.dt_s;
+  const std::array water_extent{main_lattice_.nx, main_lattice_.ny,
+                                main_lattice_.nz};
+  water_solid_mask_.resize(static_cast<std::size_t>(air_.level_count()));
+  for (int lvl = 0; lvl < air_.level_count(); ++lvl) {
+    auto &air = air_.level(lvl);
+    const auto &lattice = air.lattice();
+    auto &mask = water_solid_mask_[static_cast<std::size_t>(lvl)];
+    mask.resize(lattice.size(), 0);
+    // Protect the base channel walls and the fine prolongation boundary shell.
+    constexpr int fine_margin = 2;
+    const int x_margin = lvl == 0 ? 0 : fine_margin;
+    const int yz_margin = lvl == 0 ? 1 : fine_margin;
+    for (int k = yz_margin; k < lattice.nz - yz_margin; ++k) {
+      for (int j = yz_margin; j < lattice.ny - yz_margin; ++j) {
+        for (int i = x_margin; i < lattice.nx - x_margin; ++i) {
+          const auto local = transform.point_to_local(
+              lattice.position(i, j, k, {half_cell, half_cell, half_cell}));
+          std::array<int, 3> cell{};
+          bool inside = true;
+          for (int axis = 0; axis < 3; ++axis) {
+            const float coordinate =
+                (local[axis] - main_lattice_.origin[axis]) /
+                main_lattice_.spacing;
+            if (!(coordinate >= 0 && coordinate < water_extent[axis])) {
+              inside = false;
+              break;
+            }
+            cell[axis] = static_cast<int>(coordinate);
+          }
+          const auto [ci, cj, ck] = cell;
+          auto &water_solid = mask[lattice.index(i, j, k)];
+          if (inside && grid.cell_types[main_lattice_.index(ci, cj, ck)] ==
+                            flip::CellType::fluid) {
+            if (!water_solid &&
+                air.cell_state(i, j, k) == lbm::CellState::solid)
+              continue;
+            const auto velocity = transform.vector_to_world({
+                half_cell * (grid.velocity.u(ci, cj, ck) +
+                             grid.velocity.u(ci + 1, cj, ck)),
+                half_cell * (grid.velocity.v(ci, cj, ck) +
+                             grid.velocity.v(ci, cj + 1, ck)),
+                half_cell * (grid.velocity.w(ci, cj, ck) +
+                             grid.velocity.w(ci, cj, ck + 1)),
+            });
+            const double speed =
+                std::hypot(double(velocity[0]), velocity[1], velocity[2]);
+            const double scale =
+                speed > max_wall_ms ? max_wall_ms / speed : 1.0;
+            air.set_solid(i, j, k,
+                          {scale * velocity[0], scale * velocity[1],
+                           scale * velocity[2]});
+            water_solid = 1;
+          } else if (water_solid) {
+            air.refill_fluid_cell(i, j, k);
+            water_solid = 0;
+          }
         }
       }
     }
@@ -471,8 +528,8 @@ double WindWaterfallSimulation::step(float target_dt) {
   }
   sim_time_s_ = plan.window.end_seconds;
 
-  // 4b. Optional sloped funnel floor inside Domain 0 (high on left x=0, low at
-  // outlet x=Lx) so water slides briskly into the Chimera outlet pipe.
+  // Optional funnel floor in the first water domain's local frame, falling
+  // from its left wall toward the outlet.
   if (options_.funnel_left_height_m > 0.0f) {
     const float lx = main_lattice_.nx * main_lattice_.spacing;
     const float ox = main_lattice_.origin[0];
@@ -483,25 +540,30 @@ double WindWaterfallSimulation::step(float target_dt) {
     // (x - ox)/lx)
     const float nx_f = h_left * inv_len;
     const float ny_f = lx * inv_len;
+    const auto &main_transform = chimera_.spec(0).transform;
     const int outlet_idx = outlet_domain_index();
     for (int d = 0; d < outlet_idx; ++d) {
       const auto &xform = chimera_.spec(d).transform;
       auto &p = chimera_.domain(d).particles;
       for (std::size_t idx = 0; idx < p.size(); ++idx) {
-        const auto wp = xform.point_to_world({p.x[idx], p.y[idx], p.z[idx]});
-        const float x_local = std::clamp(wp[0] - ox, 0.0f, lx);
+        const auto main_pos = main_transform.point_to_local(
+            xform.point_to_world({p.x[idx], p.y[idx], p.z[idx]}));
+        const float x_local = std::clamp(main_pos[0] - ox, 0.0f, lx);
         const float y_floor = oy + h_left * (1.0f - x_local / lx);
-        if (wp[1] < y_floor) {
-          const auto lp = xform.point_to_local({wp[0], y_floor, wp[2]});
+        if (main_pos[1] < y_floor) {
+          const auto lp = xform.point_to_local(main_transform.point_to_world(
+              {main_pos[0], y_floor, main_pos[2]}));
           p.x[idx] = lp[0];
           p.y[idx] = lp[1];
           p.z[idx] = lp[2];
-          auto wv = xform.vector_to_world({p.vx[idx], p.vy[idx], p.vz[idx]});
-          const float vn = wv[0] * nx_f + wv[1] * ny_f;
+          auto main_velocity = main_transform.vector_to_local(
+              xform.vector_to_world({p.vx[idx], p.vy[idx], p.vz[idx]}));
+          const float vn = main_velocity[0] * nx_f + main_velocity[1] * ny_f;
           if (vn < 0.0f) {
-            wv[0] -= vn * nx_f;
-            wv[1] -= vn * ny_f;
-            const auto lv = xform.vector_to_local(wv);
+            main_velocity[0] -= vn * nx_f;
+            main_velocity[1] -= vn * ny_f;
+            const auto lv = xform.vector_to_local(
+                main_transform.vector_to_world(main_velocity));
             p.vx[idx] = lv[0];
             p.vy[idx] = lv[1];
             p.vz[idx] = lv[2];

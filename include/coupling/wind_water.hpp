@@ -13,6 +13,10 @@
 #include "sim/source_sink.hpp"
 #include "sync/time_coordinator.hpp"
 
+namespace sim {
+struct SceneConfig;
+}
+
 namespace coupling {
 
 struct WindWaterOptions {
@@ -81,8 +85,8 @@ class WindWaterSimulation {
   void apply_air_drag_to_water();
 };
 
-// Two-domain Chimera waterfall (Domain 0: main waterfall cube coupled with LBM
-// crosswind; Domain 1: smaller outlet pipe leading to a sink).
+// Chimera waterfall with an LBM crosswind over the first water domain and
+// an outlet pipe in the last water domain.
 class WindWaterfallSimulation {
  public:
   WindWaterfallSimulation(sim::Lattice3D main_cube,
@@ -93,7 +97,12 @@ class WindWaterfallSimulation {
                           sim::ParticleSource source, sim::ParticleSink sink,
                           float flip_dt, WindWaterOptions options = {});
 
+  // Requires one air domain, one source in the first water domain's local
+  // frame, and one sink in the outlet domain's local frame.
+  static WindWaterfallSimulation from_scene_config(const sim::SceneConfig &cfg);
+
   double step(float target_dt = -1.0f);
+  float frame_dt_s() const { return flip_dt_; }
 
   int outlet_domain_index() const {
     return static_cast<int>(chimera_.domain_count()) - 1;
@@ -123,6 +132,12 @@ class WindWaterfallSimulation {
   }
 
  private:
+  WindWaterfallSimulation(std::vector<flip::ChimeraDomainSpec> water_domains,
+                          sim::Lattice3D air_lattice,
+                          sim::ParticleSource source, sim::ParticleSink sink,
+                          float flip_dt, WindWaterOptions options,
+                          flip::ChimeraOptions chimera_options);
+
   sim::Lattice3D main_lattice_;
   float flip_dt_;
   WindWaterOptions options_;

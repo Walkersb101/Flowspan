@@ -3,6 +3,59 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
 #include <cmath>
+#include <stdexcept>
+
+#include "sim/scene_config.hpp"
+
+TEST_CASE("Wind waterfall runs the configured Chimera and nested air scene",
+          "[coupling][sim]") {
+  auto cfg = sim::SceneConfig::wind_waterfall();
+  auto simulation = coupling::WindWaterfallSimulation::from_scene_config(cfg);
+  REQUIRE(simulation.chimera().domain_count() == 2);
+  REQUIRE(simulation.nested_air().level_count() == 2);
+  CHECK(simulation.nested_air().level(1).lattice().spacing ==
+        simulation.air().lattice().spacing / 2);
+  CHECK(simulation.chimera().domain(0).transfer_mode ==
+        flip::TransferMode::apic);
+  CHECK(simulation.chimera().spec(1).transform.origin ==
+        cfg.fluid_domains[1].transform.origin);
+  CHECK(simulation.sink().origin == cfg.sinks.front().origin);
+  CHECK(simulation.options().drag_coefficient == cfg.coupling.drag_coefficient);
+  CHECK(simulation.time_coordinator().participant_count() == 2);
+
+  for (int frame = 0; frame < 3; ++frame) {
+    CHECK_THAT(simulation.step(),
+               Catch::Matchers::WithinAbs(cfg.frame_dt_s, 1e-8));
+  }
+  CHECK(simulation.total_emitted() == 3 * 4 * 3 * 6);
+  const auto diagnostics = simulation.diagnostics();
+  CHECK(diagnostics.max_water_speed_ms < 2.0f);
+  CHECK(diagnostics.max_air_mach < sim::sync::kLbmMachWarning);
+
+  cfg.frame_dt_s = 0.0f;
+  CHECK_THROWS_AS(coupling::WindWaterfallSimulation::from_scene_config(cfg),
+                  std::invalid_argument);
+}
+
+TEST_CASE("Waterfall maps water obstacles onto the configured air lattice",
+          "[coupling][sim]") {
+  auto cfg = sim::SceneConfig::wind_waterfall();
+  const float h = cfg.fluid_domains.front().lattice.spacing;
+  cfg.air_domains.clear();
+  cfg.air_domains.push_back(sim::AirDomainConfig{
+      .lattice = sim::Lattice3D(26, 24, 16, h, {-h, 0.0f, 0.0f}),
+  });
+  auto simulation = coupling::WindWaterfallSimulation::from_scene_config(cfg);
+  REQUIRE(simulation.air().lattice().nx == 26);
+  REQUIRE(simulation.air().lattice().origin[0] == -h);
+  auto &grid = simulation.chimera().domain(0).grid;
+  grid.cell_types[grid.cells.index(5, 6, 7)] = flip::CellType::fluid;
+
+  simulation.step();
+
+  CHECK(simulation.air().cell_state(6, 6, 7) == lbm::CellState::solid);
+  CHECK(simulation.air().cell_state(5, 6, 7) == lbm::CellState::fluid);
+}
 
 TEST_CASE("Coupled LBM air and FLIP water stay calm at hydrostatic rest",
           "[coupling][lbm][flip]") {
