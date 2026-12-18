@@ -378,43 +378,57 @@ int main(int argc, char **argv) {
           ImGui::Separator();
         }
       }
-      if (ImGui::SliderInt("CPU threads", &threads, 1, omp_get_num_procs()))
-        omp_set_num_threads(threads);
-      if (!lbm_mode()) {
-        if (ImGui::SliderFloat("Time step (s)", &dt, 1.0f / 240, 1.0f / 30,
-                               "%.5f"))
-          accumulator = 0;
-        auto *coupled_water = chimera_mode() ? chimera.get()
-                              : wind_mode()  ? &wind_water->chimera()
-                                             : nullptr;
-        auto &water = coupled_water ? coupled_water->domain(0) : simulation;
-        bool use_apic = water.transfer_mode == flip::TransferMode::apic;
-        const bool transfer_changed =
-            ImGui::Checkbox("APIC transfer", &use_apic);
-        if (transfer_changed)
-          water.transfer_mode =
-              use_apic ? flip::TransferMode::apic : flip::TransferMode::flip;
-        ImGui::BeginDisabled(use_apic);
-        const bool ratio_changed =
-            ImGui::SliderFloat("FLIP ratio", &water.flip_ratio, 0, 1, "%.2f",
-                               ImGuiSliderFlags_AlwaysClamp);
-        ImGui::EndDisabled();
-        const bool vorticity_changed = ImGui::SliderFloat(
-            "Vorticity", &water.vorticity_confinement, 0.0f, 10.0f, "%.1f");
-        if (coupled_water &&
-            (transfer_changed || ratio_changed || vorticity_changed)) {
-          for (std::size_t d = 1; d < coupled_water->domain_count(); ++d) {
-            auto &domain = coupled_water->domain(static_cast<int>(d));
-            domain.transfer_mode = water.transfer_mode;
-            domain.flip_ratio = water.flip_ratio;
-            domain.vorticity_confinement = water.vorticity_confinement;
+      if (ImGui::CollapsingHeader("Solver", ImGuiTreeNodeFlags_DefaultOpen)) {
+        if (!lbm_mode()) {
+          if (ImGui::SliderFloat("Time step (s)", &dt, 1.0f / 240, 1.0f / 30,
+                                 "%.5f"))
+            accumulator = 0;
+          auto *coupled_water = chimera_mode() ? chimera.get()
+                                : wind_mode()  ? &wind_water->chimera()
+                                               : nullptr;
+          auto &water = coupled_water ? coupled_water->domain(0) : simulation;
+          bool use_apic = water.transfer_mode == flip::TransferMode::apic;
+          const bool transfer_changed =
+              ImGui::Checkbox("APIC transfer", &use_apic);
+          if (transfer_changed)
+            water.transfer_mode =
+                use_apic ? flip::TransferMode::apic : flip::TransferMode::flip;
+          ImGui::BeginDisabled(use_apic);
+          const bool ratio_changed =
+              ImGui::SliderFloat("FLIP ratio", &water.flip_ratio, 0, 1, "%.2f",
+                                 ImGuiSliderFlags_AlwaysClamp);
+          ImGui::EndDisabled();
+          const bool vorticity_changed = ImGui::SliderFloat(
+              "Vorticity", &water.vorticity_confinement, 0.0f, 10.0f, "%.1f");
+          if (coupled_water &&
+              (transfer_changed || ratio_changed || vorticity_changed)) {
+            for (std::size_t d = 1; d < coupled_water->domain_count(); ++d) {
+              auto &domain = coupled_water->domain(static_cast<int>(d));
+              domain.transfer_mode = water.transfer_mode;
+              domain.flip_ratio = water.flip_ratio;
+              domain.vorticity_confinement = water.vorticity_confinement;
+            }
           }
         }
-        ImGui::SliderFloat("Particle size", &particle_radius, 0.001f, 0.012f,
-                           "%.3f");
+        if (wind_mode()) {
+          ImGui::SliderFloat("Wind X (m/s^2)", &base_wind_x, -12.0f, 12.0f,
+                             "%.1f");
+          ImGui::Checkbox("Wind gust", &wind_gust);
+          ImGui::SliderFloat("Air drag",
+                             &wind_water->options().drag_coefficient, 0.0f,
+                             2.5f, "%.2f");
+        }
       }
-      ImGui::Checkbox("Floor grid", &show_grid);
-      ImGui::Checkbox("ImGui widget examples", &show_demo);
+      if (ImGui::CollapsingHeader("Display")) {
+        if (ImGui::SliderInt("CPU threads", &threads, 1, omp_get_num_procs()))
+          omp_set_num_threads(threads);
+        if (!lbm_mode()) {
+          ImGui::SliderFloat("Particle size", &particle_radius, 0.001f, 0.012f,
+                             "%.3f");
+        }
+        ImGui::Checkbox("Floor grid", &show_grid);
+        ImGui::Checkbox("ImGui widget examples", &show_demo);
+      }
       if (ImGui::CollapsingHeader("Diagnostics",
                                   ImGuiTreeNodeFlags_DefaultOpen)) {
         if (chimera_mode()) {
@@ -440,12 +454,6 @@ int main(int argc, char **argv) {
           ImGui::Text("Total mass (lb): %.2f", d.total_mass_lb);
           ImGui::Text("KE (lb): %.4e", d.kinetic_energy_lb);
         } else if (wind_mode()) {
-          ImGui::SliderFloat("Wind X (m/s^2)", &base_wind_x, -12.0f, 12.0f,
-                             "%.1f");
-          ImGui::Checkbox("Wind gust", &wind_gust);
-          ImGui::SliderFloat("Air drag",
-                             &wind_water->options().drag_coefficient, 0.0f,
-                             2.5f, "%.2f");
           const auto d = wind_water->diagnostics();
           const auto stab = wind_water->stability();
           const ImVec4 stab_color =
@@ -455,18 +463,15 @@ int main(int argc, char **argv) {
                   ? ImVec4{1.0f, 0.78f, 0.25f, 1.0f}
                   : ImVec4{1.0f, 0.35f, 0.35f, 1.0f};
           ImGui::TextColored(stab_color, "Status: %s", stab.message.c_str());
-          ImGui::Text("CFL: %.2f | Substeps: FLIP %d/%d, LBM %d", stab.flip_cfl,
+          ImGui::Text("CFL %.2f | Substeps: FLIP %d/%d, LBM %d", stab.flip_cfl,
                       stab.flip_substeps, stab.flip_max_substeps,
                       stab.lbm_substeps);
-          ImGui::Text("Effective wind X: %.1f m/s^2",
+          ImGui::Text("Water %.2f m/s (div %.1e) | Spray %zu",
+                      d.max_water_speed_ms, d.max_water_divergence,
+                      wind_water->spray().size());
+          ImGui::Text("Air %.2f m/s (Ma %.3f) | Wind %.1f m/s^2",
+                      d.max_air_speed_ms, d.max_air_mach,
                       wind_water->options().wind_accel_ms2[0]);
-          ImGui::Text("Water max speed: %.3f m/s | div=%.1e",
-                      d.max_water_speed_ms, d.max_water_divergence);
-          ImGui::Text("Air max speed: %.3f m/s (Ma=%.3f)", d.max_air_speed_ms,
-                      d.max_air_mach);
-          ImGui::Text("Spray: %zu", wind_water->spray().size());
-          ImGui::Text("Emitted: %zu | Drained: %zu",
-                      wind_water->total_emitted(), wind_water->total_drained());
           if (!last_error.empty()) {
             ImGui::TextColored({1.0f, 0.35f, 0.35f, 1.0f}, "Error: %s",
                                last_error.c_str());

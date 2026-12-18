@@ -188,6 +188,7 @@ bool Button(const char *label, const ImVec2 &) {
 bool CollapsingHeader(const char *label, ImGuiTreeNodeFlags) {
   const std::string_view name = label;
   if (name == "Scenario editor") return input().editor;
+  if (name == "Solver" || name == "Display") return true;
   check(name == "Diagnostics", "unexpected collapsing header");
   return input().diagnostics;
 }
@@ -222,8 +223,10 @@ bool SliderFloat(const char *label, float *value, float, float, const char *,
                  ImGuiSliderFlags) {
   const std::string_view name = label;
   check(name == "Time step (s)" || name == "Particle size" ||
-            name == "FLIP ratio" || name == "Vorticity",
+            name == "FLIP ratio" || name == "Vorticity" ||
+            name == "Wind X (m/s^2)" || name == "Air drag",
         "unexpected float slider");
+  if (name == "Wind X (m/s^2)" || name == "Air drag") return false;
   if (name == "Time step (s)") output().shows_time_step = true;
   if (name == "Particle size") output().shows_particle_size = true;
   if (name == "FLIP ratio") {
@@ -243,8 +246,9 @@ bool SliderFloat(const char *label, float *value, float, float, const char *,
 bool Checkbox(const char *label, bool *value) {
   const std::string_view name = label;
   check(name == "Floor grid" || name == "ImGui widget examples" ||
-            name == "APIC transfer",
+            name == "APIC transfer" || name == "Wind gust",
         "unexpected checkbox");
+  if (name == "Wind gust") return false;
   if (name == "APIC transfer") {
     output().apic = *value;
     if (input().toggle_apic) *value = !*value;

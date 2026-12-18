@@ -16,9 +16,11 @@ struct SprayParticles {
   std::vector<float> x, y, z, vx, vy, vz, radius, age, lifetime;
 
  private:
-  auto columns(this auto &p) {
-    return std::array{&p.x,  &p.y,      &p.z,   &p.vx,      &p.vy,
-                      &p.vz, &p.radius, &p.age, &p.lifetime};
+  auto columns() {
+    return std::array{&x, &y, &z, &vx, &vy, &vz, &radius, &age, &lifetime};
+  }
+  auto columns() const {
+    return std::array{&x, &y, &z, &vx, &vy, &vz, &radius, &age, &lifetime};
   }
 
  public:
