@@ -12,7 +12,8 @@ import bmesh
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT / "blender"))
-import flowspan_addon  # noqa: E402
+import flowspan_addon
+from flowspan_addon import materials as fs_materials  # noqa: E402
 
 
 def build_cliff_mesh(name: str = "CliffFace") -> bpy.types.Object:
@@ -44,34 +45,43 @@ def build_cliff_mesh(name: str = "CliffFace") -> bpy.types.Object:
         (1.55, 0.08),
         (2.40, 0.04),
     ]
-    y_slices = 12
-    y_min, y_max = -0.80, 0.00
+    # Asymmetric notched cliff profile spanning the widened 1.44 m basin
+    # (Blender Y in [-1.20, +0.40], matching Flowspan Z in [-0.32, +1.12]).
+    # Includes an asymmetric diagonal lip setback and a mid-fall stepped rock
+    # ledge on the right side so the water tumbles & braids organically!
+    y_slices = 18
+    y_min, y_max = -1.20, 0.40
 
-    # Create top surface grid with carved river channel in the center (Y ~ -0.4)
-    # and higher rocky banks on the sides.
     top_grid = []
-    for xi, (x, z_base) in enumerate(profile):
-        row = []
-        for yi in range(y_slices + 1):
-            t = yi / y_slices
-            y = y_min + t * (y_max - y_min)
-            # Channel walls rise on the left/right edges (|t - 0.5| > 0.30).
-            bank = max(0.0, abs(t - 0.5) - 0.26) * 0.75
-            # Subtle deterministic rock roughness on the cliff face.
-            rock = 0.015 * math.sin(x * 11.0 + y * 9.0) * math.cos(z_base * 7.0)
-            z = z_base + bank + rock
-            row.append(bm.verts.new((x, y, z)))
-        top_grid.append(row)
-
-    # Bottom base at Z = -0.05 to make a watertight solid cliff block.
     bot_grid = []
-    for xi, (x, _) in enumerate(profile):
-        row = []
+    for xi, (x, z_base) in enumerate(profile):
+        row_t = []
+        row_b = []
         for yi in range(y_slices + 1):
             t = yi / y_slices
             y = y_min + t * (y_max - y_min)
-            row.append(bm.verts.new((x, y, -0.05)))
-        bot_grid.append(row)
+            # Asymmetric lip setback (±5 cm) across the stream width.
+            x_shift = 0.0
+            if 0.65 <= x <= 1.05:
+                x_shift = 0.055 * math.sin(4.2 * (y + 0.40)) + 0.03 * math.cos(8.5 * y)
+            # Stepped mid-fall rock shelf on the right side (y in [-0.72, -0.45])
+            # so the right stream hits rock mid-fall and turns into whitewater!
+            z_shelf = 0.0
+            if 0.92 <= x <= 1.12 and -0.72 <= y <= -0.45:
+                z_shelf = 0.16 * math.sin(math.pi * (y + 0.72) / 0.27)
+            # Natural canyon banks framing the upper river (x < 0.90) while
+            # opening wide into the circular plunge pool (x > 1.00).
+            if x < 0.92:
+                bank_dist = max(0.0, abs(y - (-0.40)) - 0.28)
+                bank_lift = 0.55 * min(1.0, bank_dist / 0.25)
+            else:
+                bank_lift = 0.0
+            rock = 0.018 * math.sin(x * 9.0 + y * 8.0) * math.cos(z_base * 6.0)
+            z = z_base + z_shelf + bank_lift + (rock if x > 0.15 else 0.0)
+            row_t.append(bm.verts.new((x + x_shift, y, z)))
+            row_b.append(bm.verts.new((x + x_shift, y, -0.05)))
+        top_grid.append(row_t)
+        bot_grid.append(row_b)
 
     nx = len(profile) - 1
     ny = y_slices
@@ -93,68 +103,177 @@ def build_cliff_mesh(name: str = "CliffFace") -> bpy.types.Object:
         bm.faces.new((top_grid[nx][j], bot_grid[nx][j],
                       bot_grid[nx][j + 1], top_grid[nx][j + 1]))
 
+    # ONE asymmetric off-center boulder on the cliff lip (matching its rendered
+    # photogrammetry replacement closely) + one smaller staggered outcrop,
+    # creating a dominant diagonal torrent + secondary braided streams.
+    lip_rocks = [
+        ((0.78, -0.28, 0.94), (0.075, 0.070, 0.065)),
+        ((0.86, -0.56, 0.92), (0.045, 0.042, 0.040)),
+    ]
+    for (rx, ry, rz), (sx, sy, sz) in lip_rocks:
+        ret = bmesh.ops.create_icosphere(bm, subdivisions=2, radius=1.0)
+        for v in ret["verts"]:
+            # Angular faceted desert rock perturbation.
+            ang = math.atan2(v.co.y, v.co.x)
+            jag = 1.0 + 0.18 * math.sin(3.0 * ang + v.co.z * 4.0)
+            v.co = (rx + v.co.x * sx * jag,
+                    ry + v.co.y * sy * jag,
+                    rz + v.co.z * sz * jag)
+
     bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
     bm.to_mesh(mesh)
     bm.free()
 
-    # Apply Blender's built-in Subsurf + Displace modifiers to sculpt realistic
-    # craggy basalt ravine walls and cliff strata.
-    subsurf = obj.modifiers.new(name="RavineSubsurf", type="SUBSURF")
-    subsurf.levels = 2
-    subsurf.render_levels = 3
+    # Keep CliffFace as a clean, watertight coarse collider (~650 tris) so
+    # 320x188x104 SDF initialization stays fast (<1s). Visual cliff detail comes
+    # from SurroundingCanyon + Cycles true micro-displacement + real 3D rocks.
 
-    rock_tex = bpy.data.textures.new("BasaltRockTex", type="CLOUDS")
-    rock_tex.noise_scale = 0.22
-    rock_tex.noise_depth = 4
-    disp = obj.modifiers.new(name="RavineDisplace", type="DISPLACE")
-    disp.texture = rock_tex
-    disp.strength = 0.065
-    disp.mid_level = 0.5
+    # Reusable world-space wet sandstone shader (waterline darkening + vertical
+    # splash wetness behind the waterfall + desert varnish + true displacement).
+    mat = fs_materials.build_wet_rock_material(
+        "ZionSandstoneCliff",
+        REPO_ROOT / "build" / "textures" / "cliff_side",
+        water_level_z=0.19,
+        impact_center=(1.25, -0.40, 0.19),
+    )
 
-    # Procedural wet mossy basalt rock shader: dark wet basalt on steep faces,
-    # lush green Icelandic moss on upward-facing ledges, procedural rock bump.
-    mat = bpy.data.materials.new("MossyBasaltCliff")
-    mat.use_nodes = True
-    nt = mat.node_tree
-    nt.nodes.clear()
-    n_out = nt.nodes.new("ShaderNodeOutputMaterial")
-    n_bsdf = nt.nodes.new("ShaderNodeBsdfPrincipled")
-    n_bsdf.inputs["Roughness"].default_value = 0.45
-
-    n_geom = nt.nodes.new("ShaderNodeNewGeometry")
-    n_sep = nt.nodes.new("ShaderNodeSeparateXYZ")
-    n_ramp = nt.nodes.new("ShaderNodeValToRGB")
-    n_ramp.color_ramp.elements[0].position = 0.55
-    n_ramp.color_ramp.elements[0].color = (0.045, 0.050, 0.055, 1.0)  # Wet basalt
-    n_ramp.color_ramp.elements[1].position = 0.85
-    n_ramp.color_ramp.elements[1].color = (0.075, 0.16, 0.055, 1.0)  # Moss
-
-    n_noise = nt.nodes.new("ShaderNodeTexNoise")
-    n_noise.inputs["Scale"].default_value = 18.0
-    n_noise.inputs["Detail"].default_value = 8.0
-    n_noise.inputs["Roughness"].default_value = 0.65
-    n_bump = nt.nodes.new("ShaderNodeBump")
-    n_bump.inputs["Strength"].default_value = 0.45
-    n_bump.inputs["Distance"].default_value = 0.04
-
-    nt.links.new(n_geom.outputs["Normal"], n_sep.inputs["Vector"])
-    nt.links.new(n_sep.outputs["Z"], n_ramp.inputs["Fac"])
-    nt.links.new(n_ramp.outputs["Color"], n_bsdf.inputs["Base Color"])
-    nt.links.new(n_geom.outputs["Position"], n_noise.inputs["Vector"])
-    nt.links.new(n_noise.outputs["Fac"], n_bump.inputs["Height"])
-    nt.links.new(n_bump.outputs["Normal"], n_bsdf.inputs["Normal"])
-    nt.links.new(n_bsdf.outputs["BSDF"], n_out.inputs["Surface"])
-
+    for poly in mesh.polygons:
+        poly.use_smooth = True
     obj.data.materials.append(mat)
     return obj
 
 
+def build_surrounding_canyon(cliff_mat) -> None:
+    """Extends the basalt cliff wall, flanking canyon slopes, and rocky valley
+    floor far beyond the camera frustum so the scene looks like a real
+    landscape photograph rather than a floating block."""
+    # Wide flanking cliff wall extending Y in [-8, +8] m behind the waterfall,
+    # with high mesh density for stepped basalt ledges and Cycles displacement.
+    bpy.ops.mesh.primitive_grid_add(x_subdivisions=96, y_subdivisions=96,
+                                    size=1.0, location=(0.0, 0.0, 0.0))
+    terrain = bpy.context.active_object
+    terrain.name = "SurroundingCanyon"
+    mesh = terrain.data
+    for v in mesh.vertices:
+        # Map u, v in [-0.5, 0.5] to X in [-2.0, 10.0], Y in [-8.0, 7.2].
+        x = 4.0 + v.co.x * 12.0
+        y = -0.4 + v.co.y * 15.2
+        # Natural jagged circular plunge-pool basin centered at (1.55, -0.40)
+        # transitioning into a meandering outflow stream, so there is no
+        # straight trough or artificial channel edge anywhere.
+        dy_center = abs(y - (-0.40))
+        in_lip_y = dy_center < 0.34
+        dx_pool = x - 1.55
+        dy_pool = y - (-0.40)
+        r_pool = math.hypot(dx_pool, dy_pool)
+        angle = math.atan2(dy_pool, dx_pool)
+        # Jagged rocky shoreline radius (~1.15 m + angular rock ledges) with a
+        # gentle foreground bank so the camera looks across the full pond.
+        shore_r = 1.15 + 0.16 * math.sin(3.0 * angle) + 0.10 * math.cos(5.0 * angle + 0.7)
+        in_outlet = (x > 2.35) and (abs(y - (-0.40 + 0.15 * math.sin(x))) < 0.45)
+
+        if x < 0.12:
+            # Canyon backdrop rising behind the upstream river bend so no pale
+            # sky triangle or flat emitter edge is visible.
+            z = 1.65 + 0.35 * min(1.0, dy_center / 2.5)
+        elif x < 0.88:
+            # Keep riverbed slightly below water surface so only the physics
+            # lip rocks break the flow.
+            z = 0.80 if in_lip_y else 1.25 + 0.45 * min(1.0, dy_center / 3.0)
+        elif x < 1.05:
+            t = (x - 0.88) / 0.17
+            z_hi = 0.90 if in_lip_y else 1.35 + 0.35 * min(1.0, dy_center / 3.0)
+            z_lo = -0.05 if r_pool < shore_r else 0.22 + 0.25 * min(1.0, (r_pool - shore_r) / 0.6)
+            z = (1.0 - t) * z_hi + t * z_lo
+        else:
+            if r_pool < shore_r:
+                # Deep rocky plunge-pool bowl.
+                frac = r_pool / shore_r
+                z = -0.08 + 0.18 * (frac * frac)
+            elif in_outlet:
+                z = 0.04
+            else:
+                # Jagged rocky shoreline rising gently around the pond.
+                dist_shore = max(0.0, r_pool - shore_r)
+                z = 0.16 + 0.18 * min(1.0, dist_shore / 0.80) + 0.06 * max(0.0, dist_shore - 0.80)
+        v.co = (x, y, z)
+    mesh.update()
+
+    sub = terrain.modifiers.new(name="CanyonSubsurf", type="SUBSURF")
+    sub.levels = 2
+    sub.render_levels = 3
+    tex = bpy.data.textures.new("CanyonRockTex", type="VORONOI")
+    tex.noise_scale = 0.35
+    disp = terrain.modifiers.new(name="CanyonDisplace", type="DISPLACE")
+    disp.texture = tex
+    disp.strength = 0.14
+    disp.mid_level = 0.5
+    for poly in mesh.polygons:
+        poly.use_smooth = True
+    terrain.data.materials.append(cliff_mat)
+
+    # Reusable optically deep, shoreline-aware canyon pond (clear shallow edges
+    # showing submerged rocks, deepening to emerald-teal via Volume Absorption).
+    fs_materials.build_natural_water_pond(
+        "PlungePoolPond",
+        center=(1.85, -0.40, 0.19),
+        size=3.2,
+        impact_center=(1.25, -0.40, 0.19),
+        terrain_obj=terrain,
+    )
+
+    # Power-law scatter of grounded photogrammetry sandstone boulders & shallow
+    # submerged scree stones (all sharing world-space wet-rock shading!).
+    boulder_gltf = REPO_ROOT / "build" / "models" / "boulder_01" / "boulder_01_1k.gltf"
+    rock_specs = [
+        # Asymmetric cliff-lip rocks closely matching the physics collider.
+        ("LipSplitRockA", (0.78, -0.28, 0.93), (0.032, 0.030, 0.026)),
+        ("LipSplitRockB", (0.86, -0.56, 0.91), (0.019, 0.018, 0.016)),
+        # Overhanging upstream canyon bend boulders framing the river entry so
+        # no flat emitter edge is visible at the top of frame.
+        ("UpstreamBendL", (0.12, -0.66, 1.02), (0.12, 0.10, 0.08)),
+        ("UpstreamBendR", (0.10, -0.14, 1.04), (0.13, 0.11, 0.09)),
+        # Asymmetric grounded shoreline boulders (seated into the shallow bed,
+        # with tops breaking the water surface for foreground depth).
+        ("ShoreBoulderL1", (1.68, -1.06, 0.16), (0.075, 0.065, 0.052)),
+        ("ShoreBoulderL2", (1.92, -1.16, 0.14), (0.048, 0.042, 0.035)),
+        ("ShoreBoulderL3", (1.38, -1.12, 0.13), (0.038, 0.032, 0.026)),
+        ("ShoreBoulderR1", (1.88, 0.24, 0.16), (0.068, 0.058, 0.046)),
+        ("ShoreBoulderR2", (1.68, 0.16, 0.13), (0.038, 0.034, 0.026)),
+    ]
+    fs_materials.scatter_grounded_rocks(boulder_gltf, cliff_mat, rock_specs, seed=42)
+    # Raycast-seat 120 power-law submerged & shoreline sandstone cobbles onto
+    # the evaluated pond bed with a warm sunlit amber-sandstone cobble material
+    # so they read clearly through the emerald water!
+    cobble_mat = fs_materials.build_wet_rock_material(
+        "ZionPondCobbles",
+        REPO_ROOT / "build" / "textures" / "cliff_side",
+        water_level_z=0.19,
+        impact_center=(1.25, -0.40, 0.19),
+        value=0.86,
+        wet_darken=0.72,
+        disp_scale=0.015,
+    )
+    fs_materials.scatter_pond_bed_cobbles(
+        boulder_gltf, cobble_mat, terrain,
+        pool_center=(1.55, -0.40), inner_radius=0.35, outer_radius=1.25,
+        count=140, seed=99,
+    )
+
+
 def setup_scene_and_render(blend_out: Path, render_out: Path,
-                           cache_dir: Path, binary: Path, frames: int) -> None:
+                           cache_dir: Path, binary: Path, frames: int,
+                           skip_bake: bool = False,
+                           preview: bool = False,
+                           hero: bool = False) -> None:
     bpy.ops.wm.read_factory_settings(use_empty=True)
     flowspan_addon.register()
 
     cliff = build_cliff_mesh("CliffFace")
+    # Use CliffFace as the physics collider OBJ, and render the seamless
+    # SurroundingCanyon so there are zero artificial trough walls or seams.
+    cliff.hide_render = True
+    build_surrounding_canyon(cliff.data.materials[0])
 
     # Configure Flowspan scene settings.
     s = bpy.context.scene.flowspan
@@ -179,60 +298,83 @@ def setup_scene_and_render(blend_out: Path, render_out: Path,
         up_axis="Y",
     )
 
-    subprocess.run([
-        str(binary),
-        "--collider", str(collider_obj_path),
-        "--out-dir", str(cache_dir),
-        "--frames", str(frames),
-        "--dt", f"{s.dt_s:.6f}",
-        "--wind-x", f"{s.wind_x:.3f}",
-    ], check=True)
+    if not skip_bake:
+        subprocess.run([
+            str(binary),
+            "--collider", str(collider_obj_path),
+            "--out-dir", str(cache_dir),
+            "--preset", "hero" if hero else "fast",
+            "--frames", str(frames),
+            "--dt", f"{s.dt_s:.6f}",
+            "--wind-x", f"{s.wind_x:.3f}",
+        ], check=True)
 
-    # Import final baked frame (water surface + spray + volumetric mist).
-    bpy.ops.flowspan.import_frame(frame_index=frames)
+    # Import final baked frame with reusable noise-feathered radial pond handoff
+    # so the dynamic FLIP impact core blends organically into the clear pond!
+    bpy.ops.flowspan.import_frame(
+        frame_index=frames, hero_mode=hero, preview_mode=preview,
+        pond_blend_radius=0.52, pond_blend_y=0.22,
+        pond_impact_x=1.28, pond_impact_z=0.40,
+    )
 
-    # Camera framed on the cliff waterfall, plunge pool, and mist plume.
+    # Pulled-back landscape camera (34 mm) framing the sunlit shoreline cobbles,
+    # emerald-amber pond, rising mist, and waterfall emerging from canyon bend.
     cam_data = bpy.data.cameras.new("Camera")
+    cam_data.lens = 34.0
     cam_obj = bpy.data.objects.new("Camera", cam_data)
     bpy.context.collection.objects.link(cam_obj)
-    cam_obj.location = (3.15, -2.85, 1.35)
-    direction = (1.20 - cam_obj.location.x, -0.40 - cam_obj.location.y,
-                 0.45 - cam_obj.location.z)
-    rot_quat = bpy.mathutils.Vector(direction).to_track_quat("-Z", "Y") if hasattr(bpy, "mathutils") else None
-    if rot_quat is None:
-        from mathutils import Vector
-        rot_quat = Vector(direction).to_track_quat("-Z", "Y")
-    cam_obj.rotation_euler = rot_quat.to_euler()
+    cam_obj.location = (3.25, -1.52, 0.96)
+    direction = (1.18 - cam_obj.location.x, -0.40 - cam_obj.location.y,
+                 0.40 - cam_obj.location.z)
+    from mathutils import Vector
+    cam_obj.rotation_euler = Vector(direction).to_track_quat("-Z", "Y").to_euler()
     bpy.context.scene.camera = cam_obj
 
-    # Physical Nishita Sky world lighting for photoreal outdoor illumination.
+    # Bright warm late-afternoon canyon Sun lamp + soft Nishita sky fill so
+    # dry Navajo sandstone glows luminous peach-orange while wet rock behind
+    # the falls stays deep mahogany.
+    sun_data = bpy.data.lights.new(name="CanyonSun", type="SUN")
+    sun_data.energy = 4.6
+    sun_data.angle = math.radians(1.2)
+    sun_data.color = (1.0, 0.94, 0.85)
+    sun_obj = bpy.data.objects.new(name="CanyonSun", object_data=sun_data)
+    bpy.context.collection.objects.link(sun_obj)
+    sun_obj.rotation_euler = (math.radians(46.0), math.radians(12.0), math.radians(132.0))
+
     world = bpy.data.worlds.new("NishitaSky")
     world.use_nodes = True
     wnt = world.node_tree
     wnt.nodes.clear()
     w_out = wnt.nodes.new("ShaderNodeOutputWorld")
     w_bg = wnt.nodes.new("ShaderNodeBackground")
-    w_bg.inputs["Strength"].default_value = 0.85
+    w_bg.inputs["Strength"].default_value = 0.11
     w_sky = wnt.nodes.new("ShaderNodeTexSky")
     w_sky.sky_type = "NISHITA"
-    w_sky.sun_elevation = math.radians(32.0)
-    w_sky.sun_rotation = math.radians(125.0)
+    w_sky.sun_disc = False
+    w_sky.sun_elevation = math.radians(28.0)
+    w_sky.sun_rotation = math.radians(140.0)
     w_sky.air_density = 1.2
     w_sky.dust_density = 1.0
     wnt.links.new(w_sky.outputs["Color"], w_bg.inputs["Color"])
     wnt.links.new(w_bg.outputs["Background"], w_out.inputs["Surface"])
     bpy.context.scene.world = world
 
-    # Render with Cycles CPU + OpenImageDenoise + AgX color management.
+    # Render with Cycles CPU + multiple volume bounces (bright white mist) +
+    # OpenImageDenoise + AgX Medium High Contrast (+0.75 EV sunlit exposure).
     scene = bpy.context.scene
     scene.render.engine = "CYCLES"
     scene.cycles.device = "CPU"
-    scene.cycles.samples = 48
+    scene.cycles.volume_bounces = 4
+    scene.cycles.max_bounces = 8
+    scene.cycles.transmission_bounces = 10
+    scene.cycles.samples = 16 if preview else 96
     scene.cycles.use_denoising = True
     scene.cycles.denoiser = "OPENIMAGEDENOISE"
     scene.view_settings.view_transform = "AgX"
-    scene.render.resolution_x = 1280
-    scene.render.resolution_y = 720
+    scene.view_settings.look = "AgX - Medium High Contrast"
+    scene.view_settings.exposure = 0.75
+    scene.render.resolution_x = 640 if preview else 1280
+    scene.render.resolution_y = 360 if preview else 720
     scene.render.filepath = str(render_out)
 
     bpy.ops.wm.save_as_mainfile(filepath=str(blend_out))
@@ -240,8 +382,13 @@ def setup_scene_and_render(blend_out: Path, render_out: Path,
 
 
 if __name__ == "__main__":
-    cache = REPO_ROOT / "build" / "blender_waterfall_cache"
+    argv = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []
+    skip_bake = "--skip-bake" in argv
+    preview = "--preview" in argv
+    hero = "--hero" in argv
+    cache = REPO_ROOT / "build" / ("blender_waterfall_hero_cache" if hero else "blender_waterfall_cache")
     binary = REPO_ROOT / "build" / "headless-release" / "flowspan_waterfall"
     blend = REPO_ROOT / "build" / "waterfall.blend"
-    render = REPO_ROOT / "build" / "blender_waterfall_render.png"
-    setup_scene_and_render(blend, render, cache, binary, frames=120)
+    render = REPO_ROOT / "build" / ("blender_waterfall_preview.png" if preview else "blender_waterfall_render.png")
+    setup_scene_and_render(blend, render, cache, binary, frames=120,
+                           skip_bake=skip_bake, preview=preview, hero=hero)

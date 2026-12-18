@@ -121,6 +121,8 @@ class MistField {
            spacing * spacing * spacing;
   }
 
+  const Field3D &density() const { return density_; }
+
   float max_density() const {
     return *std::ranges::max_element(density_.values);
   }

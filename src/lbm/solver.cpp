@@ -104,13 +104,39 @@ void LbmSolver::refill_fluid_cell(int i, int j, int k,
     f_[q * n + idx] = d3q19_equilibrium(q, rho_init, u_init);
 }
 
+void LbmSolver::set_cell_accel(int i, int j, int k,
+                               std::array<double, 3> accel_ms2) {
+  if (!has_cell_accels_) {
+    const std::size_t n = lattice_.size();
+    cell_ax_.assign(n, 0.0);
+    cell_ay_.assign(n, 0.0);
+    cell_az_.assign(n, 0.0);
+    has_cell_accels_ = true;
+  }
+  const auto idx = lattice_.index(i, j, k);
+  cell_ax_[idx] = accel_ms2[0];
+  cell_ay_[idx] = accel_ms2[1];
+  cell_az_[idx] = accel_ms2[2];
+}
+
+void LbmSolver::clear_cell_accels() {
+  if (!has_cell_accels_) return;
+  std::fill(cell_ax_.begin(), cell_ax_.end(), 0.0);
+  std::fill(cell_ay_.begin(), cell_ay_.end(), 0.0);
+  std::fill(cell_az_.begin(), cell_az_.end(), 0.0);
+  has_cell_accels_ = false;
+}
+
 void LbmSolver::step(std::array<double, 3> body_accel_ms2) {
   const int nx = lattice_.nx;
   const int ny = lattice_.ny;
   const int nz = lattice_.nz;
   const std::size_t n = lattice_.size();
   const auto g_lb = units_.to_lattice_accel(body_accel_ms2);
-  const bool has_force = (g_lb[0] != 0.0 || g_lb[1] != 0.0 || g_lb[2] != 0.0);
+  const double accel_scale = units_.dt_s * units_.dt_s / units_.dx_m;
+  const bool global_force =
+      (g_lb[0] != 0.0 || g_lb[1] != 0.0 || g_lb[2] != 0.0);
+  const bool use_cell_accels = has_cell_accels_;
 
   // 1. Macroscopic moments + TRT collision + Guo forcing + push streaming
   //    (with halfway stationary/moving-wall bounce-back).
@@ -140,8 +166,20 @@ void LbmSolver::step(std::array<double, 3> body_accel_ms2) {
           continue;
         }
         const double inv_rho = 1.0 / rho;
-        const std::array<double, 3> force{rho * g_lb[0], rho * g_lb[1],
-                                          rho * g_lb[2]};
+        double ax_lb = g_lb[0];
+        double ay_lb = g_lb[1];
+        double az_lb = g_lb[2];
+        if (use_cell_accels) {
+          ax_lb += cell_ax_[idx] * accel_scale;
+          ay_lb += cell_ay_[idx] * accel_scale;
+          az_lb += cell_az_[idx] * accel_scale;
+        }
+        const bool cell_has_force =
+            global_force ||
+            (use_cell_accels && (cell_ax_[idx] != 0.0 || cell_ay_[idx] != 0.0 ||
+                                 cell_az_[idx] != 0.0));
+        const std::array<double, 3> force{rho * ax_lb, rho * ay_lb,
+                                          rho * az_lb};
         const std::array<double, 3> u{
             (mx + detail::half * force[0]) * inv_rho,
             (my + detail::half * force[1]) * inv_rho,
@@ -152,8 +190,9 @@ void LbmSolver::step(std::array<double, 3> body_accel_ms2) {
         uy_[idx] = u[1];
         uz_[idx] = u[2];
 
-        const auto f_post = detail::collide_trt_cell(
-            f_loc, rho, u, force, has_force, units_, omega_plus_, omega_minus_);
+        const auto f_post =
+            detail::collide_trt_cell(f_loc, rho, u, force, cell_has_force,
+                                     units_, omega_plus_, omega_minus_);
 
         for (std::size_t q = 0; q < d3q19_directions; ++q) {
           const int ni = detail::wrap_index(i + d3q19_c[q][0], nx);
@@ -197,10 +236,18 @@ void LbmSolver::step(std::array<double, 3> body_accel_ms2) {
       throw std::runtime_error(
           "Nonpositive lattice density in LbmSolver::step");
     const double inv_rho = 1.0 / rho;
+    double ax_lb = g_lb[0];
+    double ay_lb = g_lb[1];
+    double az_lb = g_lb[2];
+    if (use_cell_accels) {
+      ax_lb += cell_ax_[idx] * accel_scale;
+      ay_lb += cell_ay_[idx] * accel_scale;
+      az_lb += cell_az_[idx] * accel_scale;
+    }
     rho_[idx] = rho;
-    ux_[idx] = (mx + detail::half * rho * g_lb[0]) * inv_rho;
-    uy_[idx] = (my + detail::half * rho * g_lb[1]) * inv_rho;
-    uz_[idx] = (mz + detail::half * rho * g_lb[2]) * inv_rho;
+    ux_[idx] = (mx + detail::half * rho * ax_lb) * inv_rho;
+    uy_[idx] = (my + detail::half * rho * ay_lb) * inv_rho;
+    uz_[idx] = (mz + detail::half * rho * az_lb) * inv_rho;
   }
 }
 

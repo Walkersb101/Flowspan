@@ -87,6 +87,13 @@ class LbmSolver {
   // optional uniform physical body acceleration (m/s^2).
   void step(std::array<double, 3> body_accel_ms2 = {0.0, 0.0, 0.0});
 
+  // Optional per-cell body acceleration in m/s^2 (e.g. two-way interphase
+  // momentum drag from falling water or spray), added to the global
+  // body_accel_ms2 passed to step(). Unconditionally mass-conserving via Guo
+  // forcing.
+  void set_cell_accel(int i, int j, int k, std::array<double, 3> accel_ms2);
+  void clear_cell_accels();
+
   // Dynamically rescales the lattice timestep to new_dt_s while preserving
   // physical density, physical velocity, and viscous stress tensor across all
   // fluid cells and moving-wall boundaries. Throws std::invalid_argument if
@@ -130,6 +137,9 @@ class LbmSolver {
   std::vector<double> ux_, uy_, uz_;
   // Moving-wall velocities in lattice units for solid cells.
   std::vector<double> wall_ux_, wall_uy_, wall_uz_;
+  // Optional per-cell physical body acceleration (m/s^2) for two-way coupling.
+  bool has_cell_accels_ = false;
+  std::vector<double> cell_ax_, cell_ay_, cell_az_;
 };
 
 }  // namespace lbm

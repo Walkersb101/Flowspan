@@ -55,6 +55,45 @@ inline void write_particles_ply(const std::filesystem::path &path,
                              path.string());
 }
 
+// Writes particle positions (x, y, z) to a compact binary little-endian PLY
+// point cloud (12 bytes/particle) for multi-million-particle Blender caches.
+inline void write_particles_ply_binary(const std::filesystem::path &path,
+                                       const Particles &particles) {
+  particles.validate();
+  if (path.has_parent_path())
+    std::filesystem::create_directories(path.parent_path());
+  std::ofstream out(path, std::ios::binary | std::ios::trunc);
+  if (!out)
+    throw std::runtime_error("Failed to open PLY output: " + path.string());
+
+  out << "ply\n"
+      << "format binary_little_endian 1.0\n"
+      << "comment Flowspan binary particle cache\n"
+      << "element vertex " << particles.size() << "\n"
+      << "property float x\n"
+      << "property float y\n"
+      << "property float z\n"
+      << "end_header\n";
+
+  constexpr std::size_t kChunk = 65536;
+  std::vector<float> buf;
+  buf.reserve(kChunk * 3);
+  for (std::size_t base = 0; base < particles.size(); base += kChunk) {
+    const std::size_t count = std::min(kChunk, particles.size() - base);
+    buf.resize(count * 3);
+    for (std::size_t k = 0; k < count; ++k) {
+      buf[3 * k + 0] = particles.x[base + k];
+      buf[3 * k + 1] = particles.y[base + k];
+      buf[3 * k + 2] = particles.z[base + k];
+    }
+    out.write(reinterpret_cast<const char *>(buf.data()),
+              static_cast<std::streamsize>(buf.size() * sizeof(float)));
+  }
+  if (!out.good())
+    throw std::runtime_error("Failed while writing binary PLY output: " +
+                             path.string());
+}
+
 // Writes a SurfaceMesh to a standard Wavefront OBJ file for Blender/DCC import.
 inline void write_mesh_obj(const std::filesystem::path &path,
                            const SurfaceMesh &mesh) {
