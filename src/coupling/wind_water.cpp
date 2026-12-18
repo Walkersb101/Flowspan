@@ -247,6 +247,22 @@ WindWaterfallSimulation::WindWaterfallSimulation(
       }
     }
   }
+
+  lbm_node_id_ = time_coordinator_.add_participant(sim::sync::ParticipantSpec{
+      .name = "lbm_air",
+      .fixed_step = true,
+      .fixed_dt_s = air_.level(0).units().dt_s,
+      .max_substeps = std::max(1, options_.lbm_substeps * 4),
+  });
+  flip_node_id_ = time_coordinator_.add_participant(sim::sync::ParticipantSpec{
+      .name = "flip_water",
+      .fixed_step = false,
+      .max_substeps = 8,
+  });
+  time_coordinator_.add_coupling(
+      lbm_node_id_, flip_node_id_,
+      sim::sync::CouplingPolicy::rendezvous_at_window);
+  last_flip_step_dt_s_ = static_cast<double>(flip_dt_);
 }
 
 void WindWaterfallSimulation::sync_cube_water_to_air() {
@@ -381,16 +397,40 @@ void WindWaterfallSimulation::step() {
   // 1. Emit new waterfall markers at the source in Domain 0.
   total_emitted_ += sim::emit_particles(chimera_.domain(0).particles, source_);
 
-  // 2. Sync water obstacles to LBM air and subcycle LBM air.
+  // 2. Negotiate synchronized substeps between fixed-dt LBM and adaptive FLIP.
+  constexpr float kFlipCflTarget = 0.8f;
+  double flip_desired_dt = static_cast<double>(flip_dt_);
+  for (std::size_t d = 0; d < chimera_.domain_count(); ++d) {
+    flip_desired_dt = std::min(
+        flip_desired_dt,
+        static_cast<double>(
+            chimera_.domain(static_cast<int>(d)).cfl_dt(kFlipCflTarget)));
+  }
+  const auto plan = time_coordinator_.plan_window(
+      sim_time_s_, static_cast<double>(flip_dt_),
+      {sim::sync::StepProposal{0.0}, sim::sync::StepProposal{flip_desired_dt}});
+  const auto &lbm_plan =
+      plan.participants[static_cast<std::size_t>(lbm_node_id_)];
+  const auto &flip_plan =
+      plan.participants[static_cast<std::size_t>(flip_node_id_)];
+  last_lbm_substeps_ = lbm_plan.substeps;
+  last_flip_substeps_ = flip_plan.substeps;
+  last_flip_step_dt_s_ = flip_plan.step_dt_s;
+  last_substep_cap_hit_ = plan.any_substep_cap_hit;
+
+  // 3. Sync water obstacles to LBM air and subcycle LBM air.
   sync_cube_water_to_air();
-  for (int s = 0; s < options_.lbm_substeps; ++s)
+  for (int s = 0; s < lbm_plan.substeps; ++s)
     air_.step(options_.wind_accel_ms2);
 
-  // 3. Apply aerodynamic wind drag onto free-surface water markers.
+  // 4. Apply aerodynamic wind drag onto free-surface water markers.
   apply_air_drag_to_cube();
 
-  // 4. Advance the 2-domain Chimera water system (main cube + outlet pipe).
-  chimera_.step_window(flip_dt_);
+  // 5. Advance the Chimera water system over the negotiated adaptive substeps.
+  for (int s = 0; s < flip_plan.substeps; ++s) {
+    chimera_.step_window(static_cast<float>(flip_plan.step_dt_s));
+  }
+  sim_time_s_ = plan.window.end_seconds;
 
   // 4b. Optional sloped funnel floor inside Domain 0 (high on left x=0, low at
   // outlet x=Lx) so water slides briskly into the Chimera outlet pipe.
@@ -457,6 +497,22 @@ WindWaterDiagnostics WindWaterfallSimulation::diagnostics() const {
     out.mean_water_vx_ms = sum_vx / double(vx0.size());
   }
   return out;
+}
+
+sim::sync::StabilityStatus WindWaterfallSimulation::stability() const {
+  const auto d = diagnostics();
+  double max_cfl = 0.0;
+  for (std::size_t i = 0; i < chimera_.domain_count(); ++i) {
+    max_cfl = std::max(max_cfl,
+                       static_cast<double>(chimera_.domain(static_cast<int>(i))
+                                               .cfl_number(static_cast<float>(
+                                                   last_flip_step_dt_s_))));
+  }
+  return sim::sync::evaluate_stability(
+      max_cfl, d.max_air_mach, air_.level(0).units().tau_plus(),
+      last_flip_substeps_,
+      time_coordinator_.participant(flip_node_id_).max_substeps,
+      last_lbm_substeps_, last_substep_cap_hit_);
 }
 
 }  // namespace coupling

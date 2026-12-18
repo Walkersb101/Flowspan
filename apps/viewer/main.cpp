@@ -480,6 +480,17 @@ int main(int argc, char **argv) {
                              &wind_water->options().drag_coefficient, 0.0f,
                              2.5f, "%.2f");
           const auto d = wind_water->diagnostics();
+          const auto stab = wind_water->stability();
+          const ImVec4 stab_color =
+              stab.level == sim::sync::StabilityLevel::ok
+                  ? ImVec4{0.35f, 0.90f, 0.45f, 1.0f}
+              : stab.level == sim::sync::StabilityLevel::warning
+                  ? ImVec4{1.0f, 0.78f, 0.25f, 1.0f}
+                  : ImVec4{1.0f, 0.35f, 0.35f, 1.0f};
+          ImGui::TextColored(stab_color, "Status: %s", stab.message.c_str());
+          ImGui::Text("CFL: %.2f | Substeps: FLIP %d/%d, LBM %d", stab.flip_cfl,
+                      stab.flip_substeps, stab.flip_max_substeps,
+                      stab.lbm_substeps);
           ImGui::Text("Effective wind X: %.1f m/s^2",
                       wind_water->options().wind_accel_ms2[0]);
           ImGui::Text("Water max speed: %.3f m/s | div=%.1e",

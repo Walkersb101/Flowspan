@@ -3,7 +3,7 @@ add_library(sim_coupling
     wind_water.cpp
     world_coupler.cpp
 )
-target_link_libraries(sim_coupling PUBLIC flip_core lbm_core)
+target_link_libraries(sim_coupling PUBLIC flip_core lbm_core sim_sync)
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     target_compile_options(sim_coupling PRIVATE -Wall -Wextra -Wpedantic)
     if(FLIP_NATIVE)

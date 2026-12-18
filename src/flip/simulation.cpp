@@ -178,6 +178,33 @@ Diagnostics Simulation::diagnostics() const {
   return result;
 }
 
+float Simulation::cfl_dt(float cfl_target) const {
+  if (!std::isfinite(cfl_target) || !(cfl_target > 0.0f))
+    throw std::invalid_argument("cfl_target must be finite and positive");
+  double max_squared = 0.0;
+#pragma omp simd reduction(max : max_squared)
+  for (std::size_t i = 0; i < particles.size(); ++i) {
+    const double x = particles.vx[i], y = particles.vy[i], z = particles.vz[i];
+    max_squared = std::max(max_squared, x * x + y * y + z * z);
+  }
+  constexpr double kGravityMs2 = 9.81;
+  const double h = static_cast<double>(grid.cells.spacing);
+  const double u_grav = std::sqrt(kGravityMs2 * h);
+  const double u_char = std::max(std::sqrt(max_squared), u_grav);
+  return static_cast<float>(static_cast<double>(cfl_target) * h / u_char);
+}
+
+float Simulation::cfl_number(float dt) const {
+  double max_squared = 0.0;
+#pragma omp simd reduction(max : max_squared)
+  for (std::size_t i = 0; i < particles.size(); ++i) {
+    const double x = particles.vx[i], y = particles.vy[i], z = particles.vz[i];
+    max_squared = std::max(max_squared, x * x + y * y + z * z);
+  }
+  return static_cast<float>(std::sqrt(max_squared) * static_cast<double>(dt) /
+                            static_cast<double>(grid.cells.spacing));
+}
+
 void Simulation::apply_gravity(float dt) {
   // Update each interior vertical face once, even when both cells contain
   // fluid.

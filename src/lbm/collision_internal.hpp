@@ -130,6 +130,30 @@ inline std::array<double, d3q19_directions> collide_trt_cell(
     }
     f_post[q] = val;
   }
+
+  // Positivity-preserving limiter: if over-relaxation on a sharp transient
+  // produces any negative population while equilibrium is non-negative, blend
+  // convexly toward feq to preserve mass and prevent rho <= 0 blowup.
+  bool any_negative = false;
+  for (std::size_t q = 0; q < d3q19_directions; ++q) {
+    if (f_post[q] < 0.0) {
+      any_negative = true;
+      break;
+    }
+  }
+  if (any_negative) {
+    double alpha = 1.0;
+    for (std::size_t q = 0; q < d3q19_directions; ++q) {
+      if (f_post[q] < 0.0 && feq[q] >= 0.0) {
+        const double denom = feq[q] - f_post[q];
+        if (denom > 0.0) alpha = std::min(alpha, feq[q] / denom);
+      }
+    }
+    alpha = std::clamp(alpha, 0.0, 1.0);
+    for (std::size_t q = 0; q < d3q19_directions; ++q) {
+      f_post[q] = feq[q] + alpha * (f_post[q] - feq[q]);
+    }
+  }
   return f_post;
 }
 

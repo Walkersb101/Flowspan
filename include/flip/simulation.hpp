@@ -92,6 +92,10 @@ class Simulation {
   const Scenario &scenario() const { return initial; }
   void step(float dt);
   Diagnostics diagnostics() const;
+  // Maximum stable timestep for the given target CFL number, bounded below by
+  // the gravity wave speed sqrt(|g| * h).
+  float cfl_dt(float cfl_target = 0.8f) const;
+  float cfl_number(float dt) const;
 
   void transfer_particles_to_grid();
   void transfer_grid_to_particles(float flip_ratio);

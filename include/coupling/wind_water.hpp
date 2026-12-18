@@ -9,6 +9,7 @@
 #include "lbm/solver.hpp"
 #include "sim/lattice.hpp"
 #include "sim/source_sink.hpp"
+#include "sync/time_coordinator.hpp"
 
 namespace coupling {
 
@@ -114,6 +115,10 @@ class WindWaterfallSimulation {
   std::size_t total_emitted() const { return total_emitted_; }
   std::size_t total_drained() const { return total_drained_; }
   WindWaterDiagnostics diagnostics() const;
+  sim::sync::StabilityStatus stability() const;
+  const sim::sync::TimeCoordinator &time_coordinator() const {
+    return time_coordinator_;
+  }
 
  private:
   sim::Lattice3D main_lattice_;
@@ -123,6 +128,14 @@ class WindWaterfallSimulation {
   sim::ParticleSink sink_;
   flip::ChimeraSimulation chimera_;
   lbm::LbmNestedGrid air_;
+  sim::sync::TimeCoordinator time_coordinator_;
+  int lbm_node_id_ = -1;
+  int flip_node_id_ = -1;
+  double sim_time_s_ = 0.0;
+  int last_flip_substeps_ = 1;
+  int last_lbm_substeps_ = 1;
+  double last_flip_step_dt_s_ = 0.0;
+  bool last_substep_cap_hit_ = false;
   std::size_t total_emitted_ = 0;
   std::size_t total_drained_ = 0;
 
