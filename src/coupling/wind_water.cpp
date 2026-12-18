@@ -519,20 +519,52 @@ void WindWaterfallSimulation::update_spray(float dt) {
                           local[0]);
   };
 
-  // Existing droplets use the just-advanced air field. Spray is a one-way
-  // visual tracer, so funnel contact discards droplets without changing FLIP
-  // mass.
+  // Existing droplets use the just-advanced air field. Fine mist droplets
+  // bounce off the sloped funnel with physical restitution (converting downward
+  // waterfall impact into upward/outward spray) and are carried by LBM air
+  // updrafts rather than being deleted on contact.
   sim::advect_spray(
       spray_, dt, options.gravity_ms2, options.drag_coefficient,
       [this](auto position, auto &velocity) {
         return sample_active_air(air_, position, velocity);
       },
       air_lattice.origin, upper);
+
+  const float h_left = std::max(0.0f, options_.funnel_left_height_m);
+  if (h_left > 0.0f) {
+    constexpr float kFunnelSprayRestitution = 0.55f;
+    const float lx = main_lattice_.nx * main_lattice_.spacing;
+    const float inv_len = 1.0f / std::sqrt(lx * lx + h_left * h_left);
+    const float nx_f = h_left * inv_len;
+    const float ny_f = lx * inv_len;
+    for (std::size_t i = 0; i < spray_.size(); ++i) {
+      const auto lp = main_transform.point_to_local(
+          {spray_.x[i], spray_.y[i], spray_.z[i]});
+      const float y_floor = funnel_floor_y(main_lattice_, h_left, lp[0]);
+      if (lp[1] <= y_floor) {
+        const auto wp =
+            main_transform.point_to_world({lp[0], y_floor + 1e-4f, lp[2]});
+        spray_.x[i] = wp[0];
+        spray_.y[i] = wp[1];
+        spray_.z[i] = wp[2];
+        auto lv = main_transform.vector_to_local(
+            {spray_.vx[i], spray_.vy[i], spray_.vz[i]});
+        const float vn = lv[0] * nx_f + lv[1] * ny_f;
+        if (vn < 0.0f) {
+          lv[0] -= (1.0f + kFunnelSprayRestitution) * vn * nx_f;
+          lv[1] -= (1.0f + kFunnelSprayRestitution) * vn * ny_f;
+          const auto wv = main_transform.vector_to_world(lv);
+          spray_.vx[i] = wv[0];
+          spray_.vy[i] = wv[1];
+          spray_.vz[i] = wv[2];
+        }
+      }
+    }
+  }
+
   std::size_t survivors = 0;
-  spray_.erase_if([&](std::size_t i) {
-    if (survivors == options.max_particles ||
-        below_funnel({spray_.x[i], spray_.y[i], spray_.z[i]}))
-      return true;
+  spray_.erase_if([&](std::size_t) {
+    if (survivors == options.max_particles) return true;
     ++survivors;
     return false;
   });
@@ -562,29 +594,12 @@ void WindWaterfallSimulation::update_spray(float dt) {
         continue;
       const auto hash =
           static_cast<std::uint32_t>(i + frame + d) * lifetime_hash_multiplier;
-      const auto hash_x = hash * 1664525u + 1013904223u;
-      const auto hash_z = hash_x * 1664525u + 1013904223u;
-      const float inv_u32 =
-          1.0f / static_cast<float>(std::numeric_limits<std::uint32_t>::max());
-      const float lifetime_fraction = static_cast<float>(hash) * inv_u32;
-      const float spread_x = (static_cast<float>(hash_x) * inv_u32 - 0.5f);
-      const float spread_z = (static_cast<float>(hash_z) * inv_u32 - 0.5f);
-      const float speed = std::hypot(velocity[0], velocity[1], velocity[2]);
-      auto world_vel = spec.transform.vector_to_world(velocity);
-      // Impact splash ejection: redirect a fraction of impact speed upward and
-      // laterally so waterfall mist billows into the LBM air stream.
-      constexpr float kMinUpwardSplashFactor = 0.35f;
-      constexpr float kMaxUpwardSplashBonus = 0.55f;
-      constexpr float kLateralSpreadFactor = 0.75f;
-      const float upward_kick =
-          (kMinUpwardSplashFactor + kMaxUpwardSplashBonus * lifetime_fraction) *
-          speed;
-      world_vel[0] =
-          0.4f * world_vel[0] + spread_x * kLateralSpreadFactor * speed;
-      world_vel[1] = std::max(0.0f, world_vel[1]) + upward_kick;
-      world_vel[2] =
-          0.4f * world_vel[2] + spread_z * kLateralSpreadFactor * speed;
-      spray_.append(world_pos, world_vel,
+      const float lifetime_fraction = static_cast<float>(
+          double(hash) / std::numeric_limits<std::uint32_t>::max());
+      // Ihmsen et al. (2012): spawned droplets inherit the exact local fluid
+      // velocity with no arbitrary force; upward mist arises physically from
+      // funnel bounce and LBM air updrafts.
+      spray_.append(world_pos, spec.transform.vector_to_world(velocity),
                     droplet_radius_cells * spec.lattice.spacing,
                     std::lerp(options.min_lifetime_s, options.max_lifetime_s,
                               lifetime_fraction));
