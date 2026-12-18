@@ -47,17 +47,25 @@ void ChimeraSimulation::build_static_overlap() {
 
 int ChimeraSimulation::add_world_particle(std::array<float, 3> world_position,
                                           std::array<float, 3> world_velocity) {
+  // Prefer the finest containing domain (smallest spacing, ties broken by
+  // lowest index) so interior nested refinement patches receive particles
+  // while equal-resolution Chimera overlaps keep lowest-index priority.
+  int best = -1;
+  float best_spacing = std::numeric_limits<float>::infinity();
   for (std::size_t d = 0; d < specs_.size(); ++d) {
     const auto local_pos = specs_[d].transform.point_to_local(world_position);
-    if (chimera_detail::inside_box(specs_[d], local_pos)) {
-      const auto local_vel =
-          specs_[d].transform.vector_to_local(world_velocity);
-      chimera_detail::append_particle(domains_[d]->particles, local_pos,
-                                      local_vel);
-      return static_cast<int>(d);
+    if (chimera_detail::inside_box(specs_[d], local_pos) &&
+        specs_[d].lattice.spacing < best_spacing) {
+      best = static_cast<int>(d);
+      best_spacing = specs_[d].lattice.spacing;
     }
   }
-  return -1;
+  if (best < 0) return -1;
+  const auto local_pos = specs_[best].transform.point_to_local(world_position);
+  const auto local_vel = specs_[best].transform.vector_to_local(world_velocity);
+  chimera_detail::append_particle(domains_[best]->particles, local_pos,
+                                  local_vel);
+  return best;
 }
 
 void ChimeraSimulation::seed_local_block(int domain_index,
@@ -132,13 +140,17 @@ std::vector<std::size_t> ChimeraSimulation::handoff_markers(
 
   const auto find_owner = [&](std::array<float, 3> world_pos,
                               int fallback_domain) -> int {
+    int best = -1;
+    float best_spacing = std::numeric_limits<float>::infinity();
     for (std::size_t d = 0; d < count; ++d) {
       if (chimera_detail::inside_box(
-              specs_[d], specs_[d].transform.point_to_local(world_pos))) {
-        return static_cast<int>(d);
+              specs_[d], specs_[d].transform.point_to_local(world_pos)) &&
+          specs_[d].lattice.spacing < best_spacing) {
+        best = static_cast<int>(d);
+        best_spacing = specs_[d].lattice.spacing;
       }
     }
-    return fallback_domain;
+    return best >= 0 ? best : fallback_domain;
   };
 
   const auto route_marker =

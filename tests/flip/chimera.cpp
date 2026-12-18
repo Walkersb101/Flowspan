@@ -308,6 +308,35 @@ TEST_CASE("Chimera transfer uses the live domain FLIP ratio",
   CHECK(particle_speed(1.0f) == Catch::Approx(1.0f));
 }
 
+TEST_CASE("Nested 2:1 interior Chimera patch receives and returns particles",
+          "[flip][chimera]") {
+  constexpr float base_h = 0.05f;
+  const sim::Lattice3D base(16, 16, 8, base_h);  // 0.8 x 0.8 x 0.4 m
+  const auto specs = flip::make_nested_chimera_specs(
+      base, {0.25f, 0.25f, 0.10f}, {0.55f, 0.55f, 0.30f}, 2, 0);
+  REQUIRE(specs.size() == 2);
+
+  flip::ChimeraSimulation chimera(specs);
+  // Seed a falling block above the fine interior patch (y in [0.60, 0.72]).
+  chimera.seed_local_block(0, {0.30f, 0.60f, 0.14f}, {0.20f, 0.12f, 0.12f},
+                           {4, 3, 3}, {0.0f, -1.5f, 0.0f});
+  const std::size_t initial_total = chimera.total_particles();
+  REQUIRE(initial_total == 36);
+  REQUIRE(chimera.domain(0).particles.size() == 36);
+  REQUIRE(chimera.domain(1).particles.size() == 0);
+
+  std::size_t peak_fine_particles = 0;
+  for (int step = 0; step < 30; ++step) {
+    chimera.step_window(0.008f);
+    peak_fine_particles =
+        std::max(peak_fine_particles, chimera.domain(1).particles.size());
+    CHECK(chimera.total_particles() == initial_total);
+    CHECK(chimera.domain(0).diagnostics().max_speed < 10.0f);
+    CHECK(chimera.domain(1).diagnostics().max_speed < 10.0f);
+  }
+  CHECK(peak_fine_particles > 0);
+}
+
 TEST_CASE("ChimeraSimulation validates ChimeraOptions fields",
           "[flip][chimera]") {
   const flip::ChimeraDomainSpec domain{
