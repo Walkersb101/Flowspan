@@ -82,7 +82,7 @@ jobs:
           - suite: coupling
             regex: "^mpi_world_coupler"
           - suite: split
-            regex: "^mpi_(?!lbm|chimera|world_coupler)"
+            regex: "^mpi_(split|driver|exchange)"
     steps:
       - uses: actions/checkout@v7.0.1
         with:

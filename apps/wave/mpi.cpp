@@ -33,7 +33,7 @@ std::size_t bounded_capacity(sim::sync::Stage stage, std::size_t n) {
       return split_header_bytes + n * n * sizeof(double);
     case sim::sync::Stage::convergence:
       return split_header_bytes +
-             std::max(4 * sizeof(double), sizeof(std::uint32_t));
+             std::max(5 * sizeof(double), sizeof(std::uint32_t));
     case sim::sync::Stage::diagnostics:
       return split_header_bytes + 7 * sizeof(double);
     default:

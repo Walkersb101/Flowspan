@@ -29,7 +29,7 @@ run("cmake", "--preset", "headless-release", "-B", fast, "-DBUILD_TESTING=OFF",
 run("cmake", "--build", fast, "-j", jobs, "--target", "flip_headless", "flip_wave")
 for counters in out.rglob("*.gcda"):
     counters.unlink()
-run("ctest", "--test-dir", out, "-j", jobs, "--output-on-failure")
+run("ctest", "--test-dir", out, "-j", jobs, "--timeout", "600", "--output-on-failure")
 run(fast / "flip_headless")
 run(fast / "flip_wave", out / "wave.csv", "all")
 run("gcovr", "-f", "^src/", "-f", "^include/", "-f", "^apps/",

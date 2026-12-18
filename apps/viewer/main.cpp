@@ -262,6 +262,10 @@ int main(int argc, char **argv) {
   auto chimera = chimera_mode() ? make_chimera_scene(scene_mode == 2) : nullptr;
   auto lbm_solver = lbm_mode() ? make_lbm_wind_tunnel() : nullptr;
   auto wind_water = wind_mode() ? make_wind_water_scene() : nullptr;
+  float base_wind_x =
+      wind_water ? static_cast<float>(wind_water->options().wind_accel_ms2[0])
+                 : 1.8f;
+  bool wind_gust = false;
   if (wind_mode()) {
     simulation.transfer_mode = flip::TransferMode::apic;
     simulation.vorticity_confinement = 3.0f;
@@ -335,6 +339,8 @@ int main(int argc, char **argv) {
           dt = 0.002f;
         } else if (wind_mode()) {
           wind_water = make_wind_water_scene();
+          base_wind_x =
+              static_cast<float>(wind_water->options().wind_accel_ms2[0]);
           camera.target = {0.6f, 0.3f, 0.25f};
           yaw = 0.25f;
           pitch = 0.22f;
@@ -466,16 +472,15 @@ int main(int argc, char **argv) {
           ImGui::Text("Total mass (lb): %.2f", d.total_mass_lb);
           ImGui::Text("KE (lb): %.4e", d.kinetic_energy_lb);
         } else if (wind_mode()) {
-          float wind_x =
-              static_cast<float>(wind_water->options().wind_accel_ms2[0]);
-          if (ImGui::SliderFloat("Wind X (m/s^2)", &wind_x, -12.0f, 12.0f,
-                                 "%.1f")) {
-            wind_water->options().wind_accel_ms2[0] = double(wind_x);
-          }
+          ImGui::SliderFloat("Wind X (m/s^2)", &base_wind_x, -12.0f, 12.0f,
+                             "%.1f");
+          ImGui::Checkbox("Wind gust", &wind_gust);
           ImGui::SliderFloat("Air drag",
                              &wind_water->options().drag_coefficient, 0.0f,
                              2.5f, "%.2f");
           const auto d = wind_water->diagnostics();
+          ImGui::Text("Effective wind X: %.1f m/s^2",
+                      wind_water->options().wind_accel_ms2[0]);
           ImGui::Text("Water max speed: %.3f m/s | div=%.1e",
                       d.max_water_speed_ms, d.max_water_divergence);
           ImGui::Text("Air max speed: %.3f m/s (Ma=%.3f)", d.max_air_speed_ms,
@@ -518,6 +523,8 @@ int main(int argc, char **argv) {
         lbm_solver = make_lbm_wind_tunnel();
       } else if (wind_mode()) {
         wind_water = make_wind_water_scene();
+        base_wind_x =
+            static_cast<float>(wind_water->options().wind_accel_ms2[0]);
       } else {
         simulation.reset();
       }
@@ -552,11 +559,25 @@ int main(int argc, char **argv) {
         else if (lbm_mode())
           lbm_solver->step({0.8, 0.0, 0.0});
         else if (wind_mode()) {
+          constexpr double kGustPeakBonusMs2 = 8.0;
+          constexpr double kGustPeriodS = 1.6;
+          constexpr double kGustDutyExponent = 6.0;
+          constexpr double kTwoPi = 6.283185307179586;
+          const double gust_env =
+              wind_gust
+                  ? std::pow(0.5 * (1.0 + std::sin(kTwoPi * simulation_time /
+                                                   kGustPeriodS)),
+                             kGustDutyExponent)
+                  : 0.0;
+          const double wind_dir = base_wind_x >= 0.0f ? 1.0 : -1.0;
+          wind_water->options().wind_accel_ms2[0] =
+              double(base_wind_x) + wind_dir * kGustPeakBonusMs2 * gust_env;
           // Gentle 3D gust perturbation in y/z to seed Kelvin-Helmholtz eddies.
+          const double eddy_scale = 1.0 + 2.0 * gust_env;
           wind_water->options().wind_accel_ms2[1] =
-              0.4 * std::sin(simulation_time * 5.0);
+              0.4 * eddy_scale * std::sin(simulation_time * 5.0);
           wind_water->options().wind_accel_ms2[2] =
-              0.7 * std::cos(simulation_time * 3.7);
+              0.7 * eddy_scale * std::cos(simulation_time * 3.7);
           wind_water->step();
         } else
           simulation.step(dt);
