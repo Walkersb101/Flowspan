@@ -523,14 +523,19 @@ void WindWaterfallSimulation::update_spray(float dt) {
   // bounce off the sloped funnel with physical restitution (converting downward
   // waterfall impact into upward/outward spray) and are carried by LBM air
   // updrafts rather than being deleted on contact.
+  const float h_left = std::max(0.0f, options_.funnel_left_height_m);
+  auto spray_box_min = air_lattice.origin;
+  // When a sloped funnel is active, relax the bottom air-box clamp during
+  // advection so droplets impact the funnel with their true downward velocity
+  // before restitution is applied.
+  if (h_left > 0.0f) spray_box_min[1] -= 1.0f;
   sim::advect_spray(
       spray_, dt, options.gravity_ms2, options.drag_coefficient,
       [this](auto position, auto &velocity) {
         return sample_active_air(air_, position, velocity);
       },
-      air_lattice.origin, upper, /*use_schiller_naumann=*/true);
+      spray_box_min, upper, /*use_schiller_naumann=*/true);
 
-  const float h_left = std::max(0.0f, options_.funnel_left_height_m);
   if (h_left > 0.0f) {
     constexpr float kFunnelSprayRestitution = 0.55f;
     const float lx = main_lattice_.nx * main_lattice_.spacing;
@@ -572,7 +577,6 @@ void WindWaterfallSimulation::update_spray(float dt) {
   // Rotate through marker indices without random state. New droplets start at
   // age zero on the updated surface and move in the next coupling window.
   constexpr std::size_t spawn_stride = 16;
-  constexpr float droplet_radius_cells = 0.05f;
   constexpr std::uint32_t lifetime_hash_multiplier = 2654435761u;
   const std::size_t frame = spray_step_++;
   for (int d = 0; d < outlet_domain_index(); ++d) {

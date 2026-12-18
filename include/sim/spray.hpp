@@ -154,8 +154,12 @@ inline void advect_spray(SprayParticles &spray, float dt,
 
     const std::array position{&spray.x[i], &spray.y[i], &spray.z[i]};
     const std::array velocity{&spray.vx[i], &spray.vy[i], &spray.vz[i]};
-    std::array<double, 3> next_velocity{*velocity[0], *velocity[1],
-                                        *velocity[2]};
+    // Apply gravity before the semi-implicit drag solve so steady-state
+    // settling velocity satisfies v - u_air = g / k exactly for any dt.
+    std::array<double, 3> next_velocity{
+        *velocity[0] + double(gravity_ms2[0]) * dt,
+        *velocity[1] + double(gravity_ms2[1]) * dt,
+        *velocity[2] + double(gravity_ms2[2]) * dt};
     std::array<float, 3> air_velocity{};
     if (drag_coeff > 0.0f && sample_air &&
         sample_air({*position[0], *position[1], *position[2]}, air_velocity)) {
@@ -177,7 +181,6 @@ inline void advect_spray(SprayParticles &spray, float dt,
 
     std::array<float, 3> next_position{};
     for (std::size_t axis = 0; axis < next_position.size(); ++axis) {
-      next_velocity[axis] += double(gravity_ms2[axis]) * dt;
       const double advanced = *position[axis] + next_velocity[axis] * dt;
       const double lower = box_min[axis], upper = box_max[axis];
       next_position[axis] =

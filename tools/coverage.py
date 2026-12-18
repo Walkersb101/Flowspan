@@ -32,6 +32,8 @@ for counters in out.rglob("*.gcda"):
 run("ctest", "--test-dir", out, "-j", jobs, "--output-on-failure")
 run(fast / "flip_headless")
 run(fast / "flip_wave", out / "wave.csv", "all")
-run("gcovr", "-f", "^src/", "-f", "^include/", "-f", "^apps/",
-    "--merge-lines", "--exclude-noncode-lines", "--txt", "-", "--print-summary",
-    "--html-details", out / "index.html", "--json-summary", out / "summary.json", out)
+gcov_exe = os.environ.get("GCOV", "gcov")
+run("gcovr", "--gcov-executable", gcov_exe, "-f", "^src/", "-f", "^include/",
+    "-f", "^apps/", "--merge-lines", "--exclude-noncode-lines", "--txt", "-",
+    "--print-summary", "--html-details", out / "index.html", "--json-summary",
+    out / "summary.json", out)

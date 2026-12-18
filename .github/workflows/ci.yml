@@ -39,6 +39,9 @@ jobs:
             if command -v "g++-$v" >/dev/null 2>&1; then
               echo "CC=gcc-$v" >> "$GITHUB_ENV"
               echo "CXX=g++-$v" >> "$GITHUB_ENV"
+              if command -v "gcov-$v" >/dev/null 2>&1; then
+                echo "GCOV=gcov-$v" >> "$GITHUB_ENV"
+              fi
               break
             fi
           done
@@ -72,6 +75,9 @@ jobs:
             if command -v "g++-$v" >/dev/null 2>&1; then
               echo "CC=gcc-$v" >> "$GITHUB_ENV"
               echo "CXX=g++-$v" >> "$GITHUB_ENV"
+              if command -v "gcov-$v" >/dev/null 2>&1; then
+                echo "GCOV=gcov-$v" >> "$GITHUB_ENV"
+              fi
               break
             fi
           done
@@ -122,6 +128,9 @@ jobs:
             if command -v "g++-$v" >/dev/null 2>&1; then
               echo "CC=gcc-$v" >> "$GITHUB_ENV"
               echo "CXX=g++-$v" >> "$GITHUB_ENV"
+              if command -v "gcov-$v" >/dev/null 2>&1; then
+                echo "GCOV=gcov-$v" >> "$GITHUB_ENV"
+              fi
               break
             fi
           done

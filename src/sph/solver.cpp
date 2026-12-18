@@ -86,6 +86,7 @@ struct CellRange {
 };
 
 inline int safe_cell_coord(float p, float inv_h) {
+  if (!std::isfinite(p)) return 0;
   constexpr double kMaxCell = static_cast<double>((1 << 20) - 2);
   const double raw = std::floor(static_cast<double>(p) * inv_h);
   return static_cast<int>(std::clamp(raw, -kMaxCell, kMaxCell));
@@ -489,18 +490,18 @@ SphDiagnostics SphSolver::diagnostics() const {
   SphDiagnostics d;
   d.particle_count = particles.size();
   const double m = static_cast<double>(particle_mass_);
-  const double g_mag = std::sqrt(
-      static_cast<double>(options_.gravity_ms2[0]) * options_.gravity_ms2[0] +
-      static_cast<double>(options_.gravity_ms2[1]) * options_.gravity_ms2[1] +
-      static_cast<double>(options_.gravity_ms2[2]) * options_.gravity_ms2[2]);
   for (std::size_t i = 0; i < particles.size(); ++i) {
     const double vx = particles.vx[i], vy = particles.vy[i],
                  vz = particles.vz[i];
     const double v2 = vx * vx + vy * vy + vz * vz;
     d.max_speed_ms = std::max(d.max_speed_ms, std::sqrt(v2));
     d.kinetic_energy_j += 0.5 * m * v2;
-    d.potential_energy_j +=
-        m * g_mag * static_cast<double>(particles.y[i] - options_.box_min[1]);
+    d.potential_energy_j += -m * (static_cast<double>(options_.gravity_ms2[0]) *
+                                      (particles.x[i] - options_.box_min[0]) +
+                                  static_cast<double>(options_.gravity_ms2[1]) *
+                                      (particles.y[i] - options_.box_min[1]) +
+                                  static_cast<double>(options_.gravity_ms2[2]) *
+                                      (particles.z[i] - options_.box_min[2]));
     if (i < density_.size()) {
       d.max_density_ratio = std::max(
           d.max_density_ratio,
