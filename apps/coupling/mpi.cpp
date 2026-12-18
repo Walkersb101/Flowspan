@@ -34,7 +34,7 @@ inline constexpr int tag_resp_data = 14;
 inline constexpr int box_floats = 6;
 inline constexpr int obs_floats = 7;
 inline constexpr int query_floats = 6;
-inline constexpr int resp_floats = 4;
+inline constexpr int resp_floats = 8;
 inline constexpr float half_cell = 0.5f;
 
 class MpiLbmHaloExchange final : public lbm::LbmHaloExchange {
@@ -205,9 +205,8 @@ void exchange_forces_mpi(MPI_Comm world_comm, int my_role,
       }
     }
 
-    std::vector<std::array<double, 3>> accum_u(static_cast<std::size_t>(count),
-                                               {0.0, 0.0, 0.0});
-    std::vector<int> valid_count(static_cast<std::size_t>(count), 0);
+    std::vector<coupling::VelocityAccumulator> accum(
+        static_cast<std::size_t>(count));
     std::vector<float> resp_payload(static_cast<std::size_t>(count) *
                                     resp_floats);
 
@@ -218,12 +217,18 @@ void exchange_forces_mpi(MPI_Comm world_comm, int my_role,
                                      MPI_STATUS_IGNORE));
         for (int i = 0; i < count; ++i) {
           const std::size_t base = static_cast<std::size_t>(i) * resp_floats;
-          if (resp_payload[base + 3] <= 0.5f) continue;
-          const auto idx = static_cast<std::size_t>(i);
-          accum_u[idx][0] += static_cast<double>(resp_payload[base + 0]);
-          accum_u[idx][1] += static_cast<double>(resp_payload[base + 1]);
-          accum_u[idx][2] += static_cast<double>(resp_payload[base + 2]);
-          ++valid_count[idx];
+          const float weight = resp_payload[base + 3];
+          const float fallback_weight = resp_payload[base + 7];
+          accum[static_cast<std::size_t>(i)].add({
+              .velocity_ms = {resp_payload[base + 0], resp_payload[base + 1],
+                              resp_payload[base + 2]},
+              .valid = weight > 0.0f || fallback_weight > 0.0f,
+              .weight = weight,
+              .fallback_sum_ms = {resp_payload[base + 4],
+                                  resp_payload[base + 5],
+                                  resp_payload[base + 6]},
+              .fallback_weight = fallback_weight,
+          });
         }
       }
     }
@@ -235,16 +240,8 @@ void exchange_forces_mpi(MPI_Comm world_comm, int my_role,
 
     std::vector<coupling::VelocityResponse> combined(
         static_cast<std::size_t>(count));
-    for (int i = 0; i < count; ++i) {
-      const auto idx = static_cast<std::size_t>(i);
-      if (valid_count[idx] <= 0) continue;
-      const double inv_n = 1.0 / static_cast<double>(valid_count[idx]);
-      combined[idx].velocity_ms = {
-          static_cast<float>(accum_u[idx][0] * inv_n),
-          static_cast<float>(accum_u[idx][1] * inv_n),
-          static_cast<float>(accum_u[idx][2] * inv_n),
-      };
-      combined[idx].valid = true;
+    for (std::size_t i = 0; i < combined.size(); ++i) {
+      combined[i] = accum[i].response();
     }
     surface->apply_velocity_responses(combined, dt);
   } else {
@@ -291,7 +288,11 @@ void exchange_forces_mpi(MPI_Comm world_comm, int my_role,
         buf[base + 0] = r.velocity_ms[0];
         buf[base + 1] = r.velocity_ms[1];
         buf[base + 2] = r.velocity_ms[2];
-        buf[base + 3] = r.valid ? 1.0f : 0.0f;
+        buf[base + 3] = r.valid ? r.weight : 0.0f;
+        buf[base + 4] = r.fallback_sum_ms[0];
+        buf[base + 5] = r.fallback_sum_ms[1];
+        buf[base + 6] = r.fallback_sum_ms[2];
+        buf[base + 7] = r.valid ? r.fallback_weight : 0.0f;
       }
 
       MPI_Request req = MPI_REQUEST_NULL;
@@ -399,45 +400,51 @@ int main(int argc, char **argv) {
   }
 
   // Exchange roles and WorldBox bounds across all ranks via MPI_Allgather.
-  const coupling::WorldBox my_box = my_role == role_field
-                                        ? lbm_adapter->world_bounds()
-                                        : flip_adapter->world_bounds();
   std::vector<int> all_roles(static_cast<std::size_t>(size), 0);
   sim::mpi::check_mpi(MPI_Allgather(&my_role, 1, MPI_INT, all_roles.data(), 1,
                                     MPI_INT, MPI_COMM_WORLD));
 
-  const std::array<float, box_floats> my_box_buf{
-      my_box.min[0], my_box.min[1], my_box.min[2],
-      my_box.max[0], my_box.max[1], my_box.max[2],
-  };
-  std::vector<float> all_box_buf(static_cast<std::size_t>(size) * box_floats,
-                                 0.0f);
-  sim::mpi::check_mpi(MPI_Allgather(my_box_buf.data(), box_floats, MPI_FLOAT,
-                                    all_box_buf.data(), box_floats, MPI_FLOAT,
-                                    MPI_COMM_WORLD));
-
-  std::vector<int> overlapping_peers;
-  for (int r = 0; r < size; ++r) {
-    if (all_roles[static_cast<std::size_t>(r)] == my_role) continue;
-    const std::size_t base = static_cast<std::size_t>(r) * box_floats;
-    const coupling::WorldBox peer_box{
-        {all_box_buf[base + 0], all_box_buf[base + 1], all_box_buf[base + 2]},
-        {all_box_buf[base + 3], all_box_buf[base + 4], all_box_buf[base + 5]},
+  const auto find_overlapping_peers = [&](const coupling::WorldBox &my_box) {
+    const std::array<float, box_floats> my_box_buf{
+        my_box.min[0], my_box.min[1], my_box.min[2],
+        my_box.max[0], my_box.max[1], my_box.max[2],
     };
-    if (my_box.overlaps(peer_box)) overlapping_peers.push_back(r);
-  }
+    std::vector<float> all_box_buf(static_cast<std::size_t>(size) * box_floats,
+                                   0.0f);
+    sim::mpi::check_mpi(MPI_Allgather(my_box_buf.data(), box_floats, MPI_FLOAT,
+                                      all_box_buf.data(), box_floats, MPI_FLOAT,
+                                      MPI_COMM_WORLD));
+
+    std::vector<int> overlapping_peers;
+    for (int r = 0; r < size; ++r) {
+      if (all_roles[static_cast<std::size_t>(r)] == my_role) continue;
+      const std::size_t base = static_cast<std::size_t>(r) * box_floats;
+      const coupling::WorldBox peer_box{
+          {all_box_buf[base + 0], all_box_buf[base + 1], all_box_buf[base + 2]},
+          {all_box_buf[base + 3], all_box_buf[base + 4], all_box_buf[base + 5]},
+      };
+      if (my_box.overlaps(peer_box)) overlapping_peers.push_back(r);
+    }
+    return overlapping_peers;
+  };
+  const auto obstacle_peers = find_overlapping_peers(
+      my_role == role_field ? lbm_adapter->world_bounds()
+                            : flip_adapter->world_bounds());
+  const auto velocity_peers = find_overlapping_peers(
+      my_role == role_field ? lbm_adapter->velocity_bounds()
+                            : flip_adapter->world_bounds());
 
   int local_exit = 0;
   double local_rest_max_speed = 0.0;
 
   // 1. Hydrostatic rest check (zero wind).
   for (int step = 0; step < rest_steps; ++step) {
-    exchange_obstacles_mpi(MPI_COMM_WORLD, my_role, overlapping_peers,
+    exchange_obstacles_mpi(MPI_COMM_WORLD, my_role, obstacle_peers,
                            lbm_adapter.get(), flip_adapter.get());
     if (my_role == role_field) {
       for (int s = 0; s < lbm_substeps; ++s) lbm_peer->step({0.0, 0.0, 0.0});
     }
-    exchange_forces_mpi(MPI_COMM_WORLD, my_role, overlapping_peers,
+    exchange_forces_mpi(MPI_COMM_WORLD, my_role, velocity_peers,
                         lbm_adapter.get(), flip_adapter.get(), flip_dt);
     if (my_role == role_surface) {
       flip_sim->step(flip_dt);
@@ -458,12 +465,12 @@ int main(int argc, char **argv) {
   double local_max_mach = 0.0;
   double local_max_water_speed = 0.0;
   for (int step = 0; step < coupled_steps; ++step) {
-    exchange_obstacles_mpi(MPI_COMM_WORLD, my_role, overlapping_peers,
+    exchange_obstacles_mpi(MPI_COMM_WORLD, my_role, obstacle_peers,
                            lbm_adapter.get(), flip_adapter.get());
     if (my_role == role_field) {
       for (int s = 0; s < lbm_substeps; ++s) lbm_peer->step(wind_accel_ms2);
     }
-    exchange_forces_mpi(MPI_COMM_WORLD, my_role, overlapping_peers,
+    exchange_forces_mpi(MPI_COMM_WORLD, my_role, velocity_peers,
                         lbm_adapter.get(), flip_adapter.get(), flip_dt);
     if (my_role == role_surface) {
       flip_sim->step(flip_dt);

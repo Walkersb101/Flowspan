@@ -65,6 +65,7 @@ struct ParticipantPlan {
   int participant_id = -1;
   int substeps = 1;
   double step_dt_s = 0.0;
+  // Also set when the schedule cannot honor the participant's fixed dt.
   bool hit_substep_cap = false;
   std::vector<TimeInterval> intervals;
 };
@@ -92,9 +93,9 @@ class TimeCoordinator {
 
   // Negotiate a synchronized schedule starting at t_start_s for a requested
   // window duration target_window_dt_s.
-  // - If any participant has fixed_step == true, the window end is snapped to
-  //   an integer multiple of its fixed_dt_s so adaptive participants adjust
-  //   their step size to align with the fixed-step solver.
+  // - If any participant has fixed_step == true, the duration is snapped to
+  //   a multiple of the finest fixed dt. Incompatible fixed participants are
+  //   flagged in the returned plan.
   // - Participants connected by lockstep edges share the minimum desired dt
   //   across their connected component.
   WindowPlan plan_window(double t_start_s, double target_window_dt_s,

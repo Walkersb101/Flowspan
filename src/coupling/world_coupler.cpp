@@ -5,6 +5,27 @@
 
 namespace coupling {
 
+void VelocityAccumulator::add(const VelocityResponse &reply) {
+  if (!reply.valid) return;
+  weight_ += reply.weight;
+  fallback_weight_ += reply.fallback_weight;
+  for (std::size_t axis = 0; axis < velocity_sum_ms_.size(); ++axis) {
+    velocity_sum_ms_[axis] += reply.velocity_ms[axis];
+    fallback_sum_ms_[axis] += reply.fallback_sum_ms[axis];
+  }
+}
+
+VelocityResponse VelocityAccumulator::response() const {
+  const bool use_stencil = weight_ > min_velocity_stencil_weight;
+  const double weight = use_stencil ? weight_ : fallback_weight_;
+  if (weight <= 0.0) return {};
+  const auto &sum = use_stencil ? velocity_sum_ms_ : fallback_sum_ms_;
+  return {
+      {static_cast<float>(sum[0] / weight), static_cast<float>(sum[1] / weight),
+       static_cast<float>(sum[2] / weight)},
+      true};
+}
+
 void WorldCoupler::add_field(FieldParticipant &field) {
   fields_.push_back(&field);
 }
@@ -47,13 +68,12 @@ void WorldCoupler::exchange_forces(float dt) {
   const std::size_t num_fields = fields_.size();
   std::vector<WorldBox> field_bounds(num_fields);
   for (std::size_t f = 0; f < num_fields; ++f) {
-    field_bounds[f] = fields_[f]->world_bounds();
+    field_bounds[f] = fields_[f]->velocity_bounds();
   }
 
   std::vector<ForceQuery> queries;
   std::vector<VelocityResponse> field_responses;
-  std::vector<std::array<double, 3>> accum_u;
-  std::vector<int> valid_count;
+  std::vector<VelocityAccumulator> accum;
   std::vector<VelocityResponse> combined;
 
   for (SurfaceParticipant *surface : surfaces_) {
@@ -66,32 +86,20 @@ void WorldCoupler::exchange_forces(float dt) {
 
     const WorldBox sb = surface->world_bounds();
     const std::size_t nq = queries.size();
-    accum_u.assign(nq, {0.0, 0.0, 0.0});
-    valid_count.assign(nq, 0);
+    accum.assign(nq, VelocityAccumulator{});
 
     for (std::size_t f = 0; f < num_fields; ++f) {
       if (!sb.overlaps(field_bounds[f])) continue;
       field_responses.assign(nq, VelocityResponse{});
       fields_[f]->sample_world_velocities(queries, field_responses);
       for (std::size_t q = 0; q < nq; ++q) {
-        if (!field_responses[q].valid) continue;
-        accum_u[q][0] += field_responses[q].velocity_ms[0];
-        accum_u[q][1] += field_responses[q].velocity_ms[1];
-        accum_u[q][2] += field_responses[q].velocity_ms[2];
-        ++valid_count[q];
+        accum[q].add(field_responses[q]);
       }
     }
 
-    combined.assign(nq, VelocityResponse{});
+    combined.resize(nq);
     for (std::size_t q = 0; q < nq; ++q) {
-      if (valid_count[q] <= 0) continue;
-      const double inv_n = 1.0 / double(valid_count[q]);
-      combined[q].velocity_ms = {
-          static_cast<float>(accum_u[q][0] * inv_n),
-          static_cast<float>(accum_u[q][1] * inv_n),
-          static_cast<float>(accum_u[q][2] * inv_n),
-      };
-      combined[q].valid = true;
+      combined[q] = accum[q].response();
     }
 
     surface->apply_velocity_responses(combined, dt);

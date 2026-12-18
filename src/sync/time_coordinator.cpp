@@ -214,6 +214,7 @@ WindowPlan TimeCoordinator::plan_window(
 
   // 3. Build each participant's exact substep schedule over [t_start, t_end].
   constexpr double kStepCountEpsilon = 1.0e-9;
+  constexpr double kFixedStepCountTolerance = 1.0e-6;
   WindowPlan plan;
   plan.window = TimeInterval{t_start_s, t_end_s};
   plan.participants.resize(n);
@@ -232,10 +233,16 @@ WindowPlan TimeCoordinator::plan_window(
           std::max(1.0, std::ceil(window_dt / dt_limit - kStepCountEpsilon));
     }
 
-    const bool hit_cap = (required_steps_d > static_cast<double>(max_sub)) ||
-                         (specs_[i].fixed_step && fixed_window_cap_hit);
     const int steps = static_cast<int>(
         std::min(required_steps_d, static_cast<double>(max_sub)));
+    // Check the scheduled count against each fixed participant's own dt.
+    // A lockstep component can also choose a count for a different dt.
+    const bool fixed_step_mismatch =
+        specs_[i].fixed_step && std::abs(window_dt / specs_[i].fixed_dt_s -
+                                         steps) > kFixedStepCountTolerance;
+    const bool hit_cap = required_steps_d > static_cast<double>(max_sub) ||
+                         (specs_[i].fixed_step && fixed_window_cap_hit) ||
+                         fixed_step_mismatch;
 
     ParticipantPlan p;
     p.participant_id = static_cast<int>(i);

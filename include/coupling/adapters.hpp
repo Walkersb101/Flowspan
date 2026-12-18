@@ -22,6 +22,7 @@ class LbmFieldAdapter final : public FieldParticipant {
   explicit LbmFieldAdapter(lbm::LbmPeer &peer);
 
   WorldBox world_bounds() const override;
+  WorldBox velocity_bounds() const override;
   void apply_coupled_obstacles(
       std::span<const ObstacleSample> obstacles) override;
   void sample_world_velocities(

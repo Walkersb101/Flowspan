@@ -114,3 +114,33 @@ TEST_CASE("evaluate_stability classifies ok, warning, and critical regimes",
   const auto crit = evaluate_stability(0.5, 0.28, 0.65, 1, 16, 3, false);
   CHECK(crit.level == StabilityLevel::critical);
 }
+
+TEST_CASE("TimeCoordinator flags incompatible fixed timesteps after updates",
+          "[sync]") {
+  using namespace sim::sync;
+
+  TimeCoordinator coord;
+  const int fine = coord.add_participant(
+      ParticipantSpec{.name = "fine", .fixed_step = true, .fixed_dt_s = 0.001});
+  const int coarse = coord.add_participant(ParticipantSpec{
+      .name = "coarse", .fixed_step = true, .fixed_dt_s = 0.002});
+  const auto plan_window = [&] {
+    return coord.plan_window(0.0, 0.006, {StepProposal{}, StepProposal{}});
+  };
+
+  const auto aligned = plan_window();
+  CHECK_FALSE(aligned.any_substep_cap_hit);
+  CHECK(aligned.participants[fine].substeps == 6);
+  CHECK(aligned.participants[coarse].substeps == 3);
+
+  coord.set_fixed_dt(coarse, 0.004);
+  const auto misaligned = plan_window();
+  CHECK(misaligned.any_substep_cap_hit);
+  CHECK_FALSE(misaligned.participants[fine].hit_substep_cap);
+  CHECK(misaligned.participants[coarse].hit_substep_cap);
+
+  coord.set_fixed_dt(coarse, 0.003);
+  const auto realigned = plan_window();
+  CHECK_FALSE(realigned.any_substep_cap_hit);
+  CHECK(realigned.participants[coarse].substeps == 2);
+}

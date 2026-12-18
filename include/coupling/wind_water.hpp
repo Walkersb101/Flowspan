@@ -2,6 +2,8 @@
 
 #include <array>
 #include <cstddef>
+#include <cstdint>
+#include <vector>
 
 #include "flip/chimera.hpp"
 #include "flip/simulation.hpp"
@@ -128,6 +130,8 @@ class WindWaterfallSimulation {
   sim::ParticleSink sink_;
   flip::ChimeraSimulation chimera_;
   lbm::LbmNestedGrid air_;
+  // Only these water-owned solids may be refilled when the water recedes.
+  std::vector<std::vector<std::uint8_t>> water_solid_mask_;
   sim::sync::TimeCoordinator time_coordinator_;
   int lbm_node_id_ = -1;
   int flip_node_id_ = -1;
@@ -136,6 +140,7 @@ class WindWaterfallSimulation {
   int last_lbm_substeps_ = 1;
   double last_flip_step_dt_s_ = 0.0;
   bool last_substep_cap_hit_ = false;
+  bool last_chimera_converged_ = true;
   int lbm_dt_halvings_ = 0;
   int lbm_calm_frames_ = 0;
   std::size_t total_emitted_ = 0;

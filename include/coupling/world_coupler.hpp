@@ -37,10 +37,31 @@ struct ForceQuery {
   std::array<float, 3> velocity_ms{0.0f, 0.0f, 0.0f};
 };
 
-// Ambient field velocity returned for a corresponding ForceQuery.
+// Fields return a weighted velocity sum (m/s) and its dimensionless weight.
+// Surfaces receive the normalized velocity with unit weight.
 struct VelocityResponse {
   std::array<float, 3> velocity_ms{0.0f, 0.0f, 0.0f};
   bool valid = false;
+  float weight = 1.0f;
+  // Solid-centered LBM queries also supply an unweighted fluid-neighbor sum.
+  std::array<float, 3> fallback_sum_ms{};
+  float fallback_weight = 0.0f;
+};
+
+inline constexpr float min_velocity_stencil_weight = 1.0e-6f;
+
+// Shared by the in-process and MPI exchanges. Normalize after all fields
+// contribute, using the fallback only when the full stencil has low weight.
+class VelocityAccumulator {
+ public:
+  void add(const VelocityResponse &reply);
+  VelocityResponse response() const;
+
+ private:
+  std::array<double, 3> velocity_sum_ms_{};
+  std::array<double, 3> fallback_sum_ms_{};
+  double weight_ = 0.0;
+  double fallback_weight_ = 0.0;
 };
 
 // Interface implemented by continuous field solvers (e.g. LBM air slabs)
@@ -49,6 +70,7 @@ class FieldParticipant {
  public:
   virtual ~FieldParticipant() = default;
   virtual WorldBox world_bounds() const = 0;
+  virtual WorldBox velocity_bounds() const { return world_bounds(); }
   virtual void apply_coupled_obstacles(
       std::span<const ObstacleSample> obstacles) = 0;
   virtual void sample_world_velocities(
@@ -85,8 +107,8 @@ class WorldCoupler {
   void exchange_obstacles();
 
   // Exports force queries from each surface, samples overlapping field
-  // participants (averaging valid responses when multiple field domains
-  // overlap), and applies the combined velocity responses for timestep `dt`.
+  // participants (combining their weighted contributions), and applies the
+  // combined velocity responses for timestep `dt`.
   void exchange_forces(float dt);
 
  private:

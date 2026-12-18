@@ -9,7 +9,6 @@ namespace coupling {
 namespace {
 
 inline constexpr float half_cell = 0.5f;
-inline constexpr double min_stencil_weight = 1.0e-6;
 
 }  // namespace
 
@@ -100,6 +99,25 @@ WorldBox LbmFieldAdapter::world_bounds() const {
        lat.origin[1] + static_cast<float>(lat.ny) * h,
        lat.origin[2] + static_cast<float>(lat.nz) * h},
   };
+}
+
+WorldBox LbmFieldAdapter::velocity_bounds() const {
+  auto bounds = world_bounds();
+  if (peer_ == nullptr) return bounds;
+
+  const auto &lat = lattice();
+  const int begin = peer_->x_offset();
+  const int end = begin + peer_->nx_local();
+  // A stencil can reach into the adjacent cell. Periodic end slabs can
+  // contribute at either end of the domain, so their AABB spans the domain.
+  if (begin == 0 || end == lat.nx) {
+    bounds.min[0] = lat.origin[0];
+    bounds.max[0] = lat.origin[0] + lat.nx * lat.spacing;
+  } else {
+    bounds.min[0] = lat.origin[0] + (begin - 1) * lat.spacing;
+    bounds.max[0] = lat.origin[0] + (end + 1) * lat.spacing;
+  }
+  return bounds;
 }
 
 void LbmFieldAdapter::apply_coupled_obstacles(
@@ -226,10 +244,11 @@ void LbmFieldAdapter::sample_world_velocities(
   const int ny = lat.ny;
   const int nz = lat.nz;
   const float h = lat.spacing;
-  const WorldBox bounds = world_bounds();
+  const WorldBox bounds = velocity_bounds();
 
   for (std::size_t q = 0; q < queries.size(); ++q) {
-    responses[q] = VelocityResponse{};
+    auto &reply = responses[q];
+    reply = VelocityResponse{};
     const auto &pos = queries[q].position_m;
     if (!bounds.contains(pos)) continue;
 
@@ -273,7 +292,12 @@ void LbmFieldAdapter::sample_world_velocities(
       }
     }
 
-    if (weight_sum <= min_stencil_weight) {
+    reply.velocity_ms = {static_cast<float>(u_sum[0]),
+                         static_cast<float>(u_sum[1]),
+                         static_cast<float>(u_sum[2])};
+    reply.weight = static_cast<float>(weight_sum);
+    if (reply.weight <= min_velocity_stencil_weight) {
+      u_sum = {};
       // Fallback for a query sitting at the exact center of a solid obstacle
       // cell (where the other 7 trilinear weights are zero): average active
       // D3Q19 fluid neighbors around the containing cell.
@@ -302,16 +326,12 @@ void LbmFieldAdapter::sample_world_velocities(
         u_sum[2] += u[2];
         ++neighbor_count;
       }
-      if (neighbor_count == 0) continue;
-      weight_sum = static_cast<double>(neighbor_count);
+      reply.fallback_sum_ms = {static_cast<float>(u_sum[0]),
+                               static_cast<float>(u_sum[1]),
+                               static_cast<float>(u_sum[2])};
+      reply.fallback_weight = static_cast<float>(neighbor_count);
     }
-    const double inv_w = 1.0 / weight_sum;
-    responses[q].velocity_ms = {
-        static_cast<float>(u_sum[0] * inv_w),
-        static_cast<float>(u_sum[1] * inv_w),
-        static_cast<float>(u_sum[2] * inv_w),
-    };
-    responses[q].valid = true;
+    reply.valid = reply.weight > 0.0f || reply.fallback_weight > 0.0f;
   }
 }
 

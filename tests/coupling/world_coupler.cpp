@@ -547,3 +547,69 @@ TEST_CASE("WorldCoupler extensibility with mock SPH particle cloud",
   CHECK(air_adapter0.coupled_solid_count() == 0);
   CHECK(air_adapter1.coupled_solid_count() == 0);
 }
+
+TEST_CASE("Distributed LBM velocity sampling matches the full seam stencil",
+          "[coupling][lbm]") {
+  constexpr float h = 0.0625f;
+  const sim::Lattice3D lattice(8, 6, 6, h);
+  const lbm::LbmUnits units{h, 0.002, 1.225, 0.0015, 0.15};
+  lbm::LbmSolver single(lattice, units);
+  InProcessRingExchange ring(2);
+  InProcessRingExchange::Endpoint left_endpoint(ring, 0);
+  InProcessRingExchange::Endpoint right_endpoint(ring, 1);
+  lbm::LbmPeer left(0, 2, lattice, left_endpoint, units);
+  lbm::LbmPeer right(1, 2, lattice, right_endpoint, units);
+  single.reset(1.0, {0.25, 0.0, 0.0});
+  left.reset(1.0, {0.25, 0.0, 0.0});
+  right.reset(1.0, {0.25, 0.0, 0.0});
+
+  // A moving solid drops unequal trilinear weights from the slabs and
+  // generates a nonuniform velocity stencil.
+  single.set_solid(3, 2, 2, {0.0, 0.3, 0.0});
+  left.set_solid(3, 2, 2, {0.0, 0.3, 0.0});
+  right.set_solid(3, 2, 2, {0.0, 0.3, 0.0});
+  single.set_solid(0, 2, 2, {0.0, -0.3, 0.0});
+  left.set_solid(0, 2, 2, {0.0, -0.3, 0.0});
+  right.set_solid(0, 2, 2, {0.0, -0.3, 0.0});
+  single.step();
+  std::vector<lbm::LbmPeer *> peers{&left, &right};
+  step_lbm_peers_parallel(peers, 1, {});
+
+  coupling::LbmFieldAdapter single_field(single);
+  coupling::LbmFieldAdapter left_field(left);
+  coupling::LbmFieldAdapter right_field(right);
+  MockSphCloud reference(0.0f);
+  MockSphCloud distributed(0.0f);
+  coupling::WorldCoupler single_coupler;
+  single_coupler.add_field(single_field);
+  single_coupler.add_surface(reference);
+  coupling::WorldCoupler distributed_coupler;
+  distributed_coupler.add_field(left_field);
+  distributed_coupler.add_field(right_field);
+  distributed_coupler.add_surface(distributed);
+
+  // Independently route each point with a zero-radius box, including points
+  // either side of the seam and the fallback at a solid cell center.
+  for (const auto point : {std::array{4.0f * h, 2.75f * h, 2.875f * h},
+                           std::array{3.875f * h, 2.75f * h, 2.875f * h},
+                           std::array{4.125f * h, 2.75f * h, 2.875f * h},
+                           std::array{0.125f * h, 2.75f * h, 2.875f * h},
+                           std::array{7.875f * h, 2.75f * h, 2.875f * h},
+                           std::array{3.5f * h, 2.5f * h, 2.5f * h}}) {
+    CAPTURE(point);
+    reference.clear_particles();
+    distributed.clear_particles();
+    reference.add_particle(point, {}, 0.0f);
+    distributed.add_particle(point, {}, 0.0f);
+    single_coupler.exchange_forces(0.002f);
+    distributed_coupler.exchange_forces(0.002f);
+    const auto &expected = reference.last_responses().front();
+    const auto &actual = distributed.last_responses().front();
+    REQUIRE(expected.valid);
+    REQUIRE(actual.valid);
+    for (int axis = 0; axis < 3; ++axis) {
+      CHECK(std::abs(actual.velocity_ms[axis] - expected.velocity_ms[axis]) <
+            1.0e-6f);
+    }
+  }
+}

@@ -279,21 +279,33 @@ void WindWaterfallSimulation::sync_cube_water_to_air() {
   constexpr double max_wall_speed_lb = 0.10;
   const double max_wall_ms =
       max_wall_speed_lb * base_air.units().dx_m / base_air.units().dt_s;
+  water_solid_mask_.resize(static_cast<std::size_t>(air_.level_count()));
+  const auto sync_cell = [&](lbm::LbmSolver &level, std::uint8_t &water_solid,
+                             int i, int j, int k, int ci, int cj, int ck) {
+    if (grid.cell_types[main_lattice_.index(ci, cj, ck)] ==
+        flip::CellType::fluid) {
+      if (!water_solid && level.cell_state(i, j, k) == lbm::CellState::solid)
+        return;
+      const double vx = half_cell * (grid.velocity.u(ci, cj, ck) +
+                                     grid.velocity.u(ci + 1, cj, ck));
+      const double vy = half_cell * (grid.velocity.v(ci, cj, ck) +
+                                     grid.velocity.v(ci, cj + 1, ck));
+      const double vz = half_cell * (grid.velocity.w(ci, cj, ck) +
+                                     grid.velocity.w(ci, cj, ck + 1));
+      level.set_solid(i, j, k, clamp_wall_vel(vx, vy, vz, max_wall_ms));
+      water_solid = 1;
+    } else if (water_solid) {
+      level.refill_fluid_cell(i, j, k);
+      water_solid = 0;
+    }
+  };
+  auto &base_mask = water_solid_mask_[0];
+  base_mask.resize(main_lattice_.size(), 0);
   for (int k = 1; k < nz - 1; ++k) {
     for (int j = 1; j < ny - 1; ++j) {
       for (int i = 0; i < nx; ++i) {
-        const auto idx = main_lattice_.index(i, j, k);
-        if (grid.cell_types[idx] == flip::CellType::fluid) {
-          const double vx = half_cell * (grid.velocity.u(i, j, k) +
-                                         grid.velocity.u(i + 1, j, k));
-          const double vy = half_cell * (grid.velocity.v(i, j, k) +
-                                         grid.velocity.v(i, j + 1, k));
-          const double vz = half_cell * (grid.velocity.w(i, j, k) +
-                                         grid.velocity.w(i, j, k + 1));
-          base_air.set_solid(i, j, k, clamp_wall_vel(vx, vy, vz, max_wall_ms));
-        } else if (base_air.cell_state(i, j, k) == lbm::CellState::solid) {
-          base_air.refill_fluid_cell(i, j, k);
-        }
+        sync_cell(base_air, base_mask[main_lattice_.index(i, j, k)], i, j, k, i,
+                  j, k);
       }
     }
   }
@@ -305,6 +317,8 @@ void WindWaterfallSimulation::sync_cube_water_to_air() {
     auto &fine = air_.level(lvl);
     const auto &flat = fine.lattice();
     const float hf = flat.spacing;
+    auto &fine_mask = water_solid_mask_[static_cast<std::size_t>(lvl)];
+    fine_mask.resize(flat.size(), 0);
     for (int k = 2; k < flat.nz - 2; ++k) {
       const float wz = flat.origin[2] + (float(k) + half_cell) * hf;
       const int ck = std::clamp(
@@ -317,18 +331,7 @@ void WindWaterfallSimulation::sync_cube_water_to_air() {
           const float wx = flat.origin[0] + (float(i) + half_cell) * hf;
           const int ci = std::clamp(
               static_cast<int>((wx - main_lattice_.origin[0]) / h0), 0, nx - 1);
-          const auto idx = main_lattice_.index(ci, cj, ck);
-          if (grid.cell_types[idx] == flip::CellType::fluid) {
-            const double vx = half_cell * (grid.velocity.u(ci, cj, ck) +
-                                           grid.velocity.u(ci + 1, cj, ck));
-            const double vy = half_cell * (grid.velocity.v(ci, cj, ck) +
-                                           grid.velocity.v(ci, cj + 1, ck));
-            const double vz = half_cell * (grid.velocity.w(ci, cj, ck) +
-                                           grid.velocity.w(ci, cj, ck + 1));
-            fine.set_solid(i, j, k, clamp_wall_vel(vx, vy, vz, max_wall_ms));
-          } else if (fine.cell_state(i, j, k) == lbm::CellState::solid) {
-            fine.refill_fluid_cell(i, j, k);
-          }
+          sync_cell(fine, fine_mask[flat.index(i, j, k)], i, j, k, ci, cj, ck);
         }
       }
     }
@@ -463,8 +466,11 @@ double WindWaterfallSimulation::step(float target_dt) {
   apply_air_drag_to_cube(static_cast<float>(plan.window.duration_seconds()));
 
   // 5. Advance the Chimera water system over the negotiated adaptive substeps.
+  last_chimera_converged_ = true;
   for (int s = 0; s < flip_plan.substeps; ++s) {
-    chimera_.step_window(static_cast<float>(flip_plan.step_dt_s));
+    const auto cstats =
+        chimera_.step_window(static_cast<float>(flip_plan.step_dt_s));
+    last_chimera_converged_ = last_chimera_converged_ && cstats.converged;
   }
   sim_time_s_ = plan.window.end_seconds;
 
@@ -545,11 +551,20 @@ sim::sync::StabilityStatus WindWaterfallSimulation::stability() const {
                                                .cfl_number(static_cast<float>(
                                                    last_flip_step_dt_s_))));
   }
-  return sim::sync::evaluate_stability(
+  auto status = sim::sync::evaluate_stability(
       max_cfl, d.max_air_mach, air_.level(0).units().tau_plus(),
       last_flip_substeps_,
       time_coordinator_.participant(flip_node_id_).max_substeps,
       last_lbm_substeps_, last_substep_cap_hit_);
+  if (!last_chimera_converged_) {
+    if (status.level == sim::sync::StabilityLevel::ok) {
+      status.level = sim::sync::StabilityLevel::warning;
+      status.message = "Chimera coupling did not converge";
+    } else {
+      status.message += " | Chimera coupling did not converge";
+    }
+  }
+  return status;
 }
 
 }  // namespace coupling

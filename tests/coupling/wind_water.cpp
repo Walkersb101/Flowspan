@@ -178,3 +178,61 @@ TEST_CASE("Nested 2:1 LBM air still deflects waterfall (skips solid water)",
   CHECK(mean_x(windy.chimera().domain(0).particles) >
         mean_x(calm.chimera().domain(0).particles) + 0.01);
 }
+
+TEST_CASE("Waterfall only refills solids owned by water on each air level",
+          "[coupling][lbm][flip]") {
+  constexpr float h = 0.0625f;
+  const sim::Lattice3D lattice(12, 12, 12, h);
+  coupling::WindWaterOptions options;
+  options.wind_accel_ms2 = {};
+  coupling::WindWaterfallSimulation waterfall(
+      std::vector<flip::ChimeraDomainSpec>{{lattice, {}, 1}},
+      sim::ParticleSource{.max_particles = 0}, {}, 0.008f, options);
+  const int fine_level = waterfall.add_air_refinement_region(
+      {2 * h, 2 * h, 2 * h}, {10 * h, 10 * h, 10 * h}, 2, 0);
+  auto &base = waterfall.nested_air().level(0);
+  auto &fine = waterfall.nested_air().level(fine_level);
+  base.set_solid(5, 5, 5);
+  fine.set_solid(6, 6, 6);
+
+  // Both static cells lie in wet water cell (5, 5, 5). A separate wet
+  // cell creates water-owned obstacles at both resolutions.
+  auto &types = waterfall.chimera().domain(0).grid.cell_types;
+  types[lattice.index(5, 5, 5)] = flip::CellType::fluid;
+  types[lattice.index(6, 6, 6)] = flip::CellType::fluid;
+  waterfall.step();
+  CHECK(base.cell_state(6, 6, 6) == lbm::CellState::solid);
+  CHECK(fine.cell_state(8, 8, 8) == lbm::CellState::solid);
+
+  types[lattice.index(5, 5, 5)] = flip::CellType::air;
+  types[lattice.index(6, 6, 6)] = flip::CellType::air;
+  waterfall.step();
+  CHECK(base.cell_state(5, 5, 5) == lbm::CellState::solid);
+  CHECK(fine.cell_state(6, 6, 6) == lbm::CellState::solid);
+  CHECK(base.cell_state(6, 6, 6) == lbm::CellState::fluid);
+  CHECK(fine.cell_state(8, 8, 8) == lbm::CellState::fluid);
+}
+
+TEST_CASE("Waterfall stability reports a nonconverged Chimera window",
+          "[coupling][lbm][flip]") {
+  const sim::Lattice3D lattice(8, 8, 8, 0.0625f);
+  const std::vector<flip::ChimeraDomainSpec> domains{{lattice, {}, 1}};
+  coupling::WindWaterOptions options;
+  options.wind_accel_ms2 = {};
+  options.air_kinematic_viscosity_m2_s = 0.1;
+  coupling::WindWaterfallSimulation waterfall(
+      domains, sim::ParticleSource{.max_particles = 0}, {}, 0.008f, options);
+
+  // Chimera needs at least two iterations to confirm convergence.
+  waterfall.chimera() = flip::ChimeraSimulation(
+      domains, flip::ChimeraOptions{.max_iterations = 1});
+  waterfall.step();
+  const auto warning = waterfall.stability();
+  CHECK(warning.level == sim::sync::StabilityLevel::warning);
+  CHECK(warning.message.find("Chimera coupling did not converge") !=
+        std::string::npos);
+
+  waterfall.chimera() = flip::ChimeraSimulation(domains);
+  waterfall.step();
+  CHECK(waterfall.stability().level == sim::sync::StabilityLevel::ok);
+}
