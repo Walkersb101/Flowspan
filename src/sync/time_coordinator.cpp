@@ -50,7 +50,7 @@ StabilityStatus evaluate_stability(double flip_cfl, double lbm_mach,
 
   if (lbm_mach >= kLbmMachCritical) {
     elevate(StabilityLevel::critical,
-            "LBM Mach critical — reduce wind or LBM dt");
+            "LBM Mach critical - reduce wind or LBM dt");
   } else if (lbm_mach >= kLbmMachWarning) {
     elevate(StabilityLevel::warning, "LBM Mach elevated");
   }
@@ -58,7 +58,7 @@ StabilityStatus evaluate_stability(double flip_cfl, double lbm_mach,
   if (lbm_tau_plus > 0.0) {
     if (lbm_tau_plus <= kLbmTauCritical) {
       elevate(StabilityLevel::critical,
-              "LBM tau+ near 0.5 — increase viscosity or grid resolution");
+              "LBM tau+ near 0.5 - increase viscosity or grid resolution");
     } else if (lbm_tau_plus <= kLbmTauWarning) {
       elevate(StabilityLevel::warning, "LBM tau+ low");
     }
@@ -66,10 +66,10 @@ StabilityStatus evaluate_stability(double flip_cfl, double lbm_mach,
 
   if (flip_cfl >= kFlipCflCritical) {
     elevate(StabilityLevel::critical,
-            "FLIP CFL critical — increase max substeps or reduce dt");
+            "FLIP CFL critical - increase max substeps or reduce dt");
   } else if (substep_cap_hit) {
     elevate(StabilityLevel::warning,
-            "Substep cap reached — increase max substeps or reduce dt");
+            "Substep cap reached - increase max substeps or reduce dt");
   } else if (flip_cfl >= kFlipCflWarning) {
     elevate(StabilityLevel::warning, "FLIP CFL elevated");
   }

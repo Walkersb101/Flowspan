@@ -91,7 +91,7 @@ class WindWaterfallSimulation {
                           sim::ParticleSource source, sim::ParticleSink sink,
                           float flip_dt, WindWaterOptions options = {});
 
-  void step();
+  void step(float target_dt = -1.0f);
 
   int outlet_domain_index() const {
     return static_cast<int>(chimera_.domain_count()) - 1;

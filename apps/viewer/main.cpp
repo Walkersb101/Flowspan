@@ -209,7 +209,7 @@ std::unique_ptr<coupling::WindWaterfallSimulation> make_wind_water_scene() {
   };
   const sim::ParticleSink sink{{0.35f, 0.0f, 0.0f}, {0.15f, 0.34f, 0.34f}};
   coupling::WindWaterOptions opts;
-  opts.lbm_substeps = 3;
+  opts.lbm_substeps = 8;
   opts.wind_accel_ms2 = {1.8, 0.0, 0.0};
   opts.drag_coefficient = 2.2f;
   opts.air_kinematic_viscosity_m2_s = 0.003;
@@ -576,17 +576,20 @@ int main(int argc, char **argv) {
         else if (lbm_mode())
           lbm_solver->step({0.8, 0.0, 0.0});
         else if (wind_mode()) {
-          // Weakly-compressible D3Q19 LBM requires Ma < 0.30; taper body-force
-          // driving smoothly to zero as air approaches kLbmSafeMach so neither
-          // the slider nor a gust can drive the lattice supersonic.
-          constexpr double kLbmSafeMach = 0.16;
-          constexpr double kGustPeakBonusMs2 = 3.0;
+          // Weakly-compressible D3Q19 LBM requires Ma < 0.30; keep full wind
+          // and gust authority below kLbmTaperStartMach and taper smoothly to
+          // zero by kLbmTaperEndMach so the lattice never goes supersonic.
+          constexpr double kLbmTaperStartMach = 0.18;
+          constexpr double kLbmTaperEndMach = 0.25;
+          constexpr double kGustPeakBonusMs2 = 6.0;
           constexpr double kGustPeriodS = 1.6;
           constexpr double kGustDutyExponent = 6.0;
           constexpr double kTwoPi = 6.283185307179586;
           const double air_mach = wind_water->diagnostics().max_air_mach;
           const double mach_headroom =
-              std::clamp(1.0 - air_mach / kLbmSafeMach, 0.0, 1.0);
+              std::clamp((kLbmTaperEndMach - air_mach) /
+                             (kLbmTaperEndMach - kLbmTaperStartMach),
+                         0.0, 1.0);
           const double gust_env =
               wind_gust
                   ? std::pow(0.5 * (1.0 + std::sin(kTwoPi * simulation_time /
@@ -603,7 +606,7 @@ int main(int argc, char **argv) {
               0.4 * eddy_scale * std::sin(simulation_time * 5.0);
           wind_water->options().wind_accel_ms2[2] =
               0.7 * eddy_scale * std::cos(simulation_time * 3.7);
-          wind_water->step();
+          wind_water->step(dt);
         } else
           simulation.step(dt);
       } catch (const std::exception &e) {

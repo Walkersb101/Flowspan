@@ -393,13 +393,16 @@ void WindWaterfallSimulation::apply_air_drag_to_cube() {
   }
 }
 
-void WindWaterfallSimulation::step() {
+void WindWaterfallSimulation::step(float target_dt) {
+  const double window_dt = (target_dt > 0.0f && std::isfinite(target_dt))
+                               ? static_cast<double>(target_dt)
+                               : static_cast<double>(flip_dt_);
   // 1. Emit new waterfall markers at the source in Domain 0.
   total_emitted_ += sim::emit_particles(chimera_.domain(0).particles, source_);
 
   // 2. Negotiate synchronized substeps between fixed-dt LBM and adaptive FLIP.
   constexpr float kFlipCflTarget = 0.8f;
-  double flip_desired_dt = static_cast<double>(flip_dt_);
+  double flip_desired_dt = window_dt;
   for (std::size_t d = 0; d < chimera_.domain_count(); ++d) {
     flip_desired_dt = std::min(
         flip_desired_dt,
@@ -407,7 +410,7 @@ void WindWaterfallSimulation::step() {
             chimera_.domain(static_cast<int>(d)).cfl_dt(kFlipCflTarget)));
   }
   const auto plan = time_coordinator_.plan_window(
-      sim_time_s_, static_cast<double>(flip_dt_),
+      sim_time_s_, window_dt,
       {sim::sync::StepProposal{0.0}, sim::sync::StepProposal{flip_desired_dt}});
   const auto &lbm_plan =
       plan.participants[static_cast<std::size_t>(lbm_node_id_)];
