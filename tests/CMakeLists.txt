@@ -23,7 +23,12 @@ endif()
 target_link_libraries(flip_tests PRIVATE flip_split sim_coupling Catch2::Catch2WithMain)
 include(Catch)
 set(FLIP_TEST_OMP_THREADS "4" CACHE STRING "Default OpenMP team size for Catch2 tests")
+if(FLIP_COVERAGE)
+    set(FLIP_TEST_TIMEOUT 600)
+else()
+    set(FLIP_TEST_TIMEOUT 180)
+endif()
 catch_discover_tests(flip_tests PROPERTIES
-    TIMEOUT 180
+    TIMEOUT ${FLIP_TEST_TIMEOUT}
     ENVIRONMENT "OMP_NUM_THREADS=${FLIP_TEST_OMP_THREADS}"
 )
