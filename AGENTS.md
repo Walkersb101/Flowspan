@@ -25,6 +25,13 @@ math in one place when its units, assumptions and numerical order agree.
 Extract a reusable component when responsibilities diverge or callers need
 the same behavior. Avoid speculative interfaces and duplicated solver logic.
 
+Do not build general capabilities as isolated one-task islands. When adding or
+changing a general world-space, physical, or synchronization feature (such as
+gravity, time synchronization, stability diagnostics, scene configuration, or
+viewer controls), wire it into all applicable solvers, modes, and callers so
+every path benefits from the same contract — never hardcode a one-off copy in a
+single scene or leave existing modes silently ignoring the new control.
+
 Keep dependencies pointing inward. Geometry and numerical primitives stay
 independent of solvers. Synchronization owns time, protocol and acceptance.
 FLIP owns fluid equations, marker ownership and boundary data. MPI transports
