@@ -111,11 +111,29 @@ struct SprayOptions {
 using AirSampler = std::function<bool(std::array<float, 3> position_m,
                                       std::array<float, 3> &velocity_ms)>;
 
+// Physical Schiller-Naumann (1933) sphere drag rate k (1/s) such that
+// dv/dt = k * (u_air - v), using standard air (20 C) and water properties.
+inline double schiller_naumann_drag_rate(double radius_m, double rel_speed_ms,
+                                         double air_density_kg_m3 = 1.225,
+                                         double air_viscosity_pa_s = 1.81e-5,
+                                         double water_density_kg_m3 = 1000.0) {
+  constexpr double kMinRadiusM = 1.0e-6;
+  const double r = std::max(radius_m, kMinRadiusM);
+  const double tau_p =
+      (2.0 * water_density_kg_m3 * r * r) / (9.0 * air_viscosity_pa_s);
+  const double re =
+      (2.0 * air_density_kg_m3 * r * rel_speed_ms) / air_viscosity_pa_s;
+  const double cd_ratio =
+      re <= 1000.0 ? (1.0 + 0.15 * std::pow(re, 0.687)) : (0.44 * re / 24.0);
+  return cd_ratio / tau_p;
+}
+
 inline void advect_spray(SprayParticles &spray, float dt,
                          std::array<float, 3> gravity_ms2, float drag_coeff,
                          const AirSampler &sample_air,
                          std::array<float, 3> box_min,
-                         std::array<float, 3> box_max) {
+                         std::array<float, 3> box_max,
+                         bool use_schiller_naumann = false) {
   spray.validate();
   if (!std::isfinite(dt) || dt <= 0.0f || !std::isfinite(drag_coeff) ||
       drag_coeff < 0.0f)
@@ -148,7 +166,10 @@ inline void advect_spray(SprayParticles &spray, float dt,
         relative[axis] = air_velocity[axis] - next_velocity[axis];
       }
       const double speed = std::hypot(relative[0], relative[1], relative[2]);
-      const double factor = drag_coeff * speed * dt;
+      const double factor =
+          use_schiller_naumann
+              ? schiller_naumann_drag_rate(spray.radius[i], speed) * dt
+              : drag_coeff * speed * dt;
       const double alpha = factor / (1.0 + factor);
       for (std::size_t axis = 0; axis < relative.size(); ++axis)
         next_velocity[axis] += alpha * relative[axis];

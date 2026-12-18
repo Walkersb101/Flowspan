@@ -528,7 +528,7 @@ void WindWaterfallSimulation::update_spray(float dt) {
       [this](auto position, auto &velocity) {
         return sample_active_air(air_, position, velocity);
       },
-      air_lattice.origin, upper);
+      air_lattice.origin, upper, /*use_schiller_naumann=*/true);
 
   const float h_left = std::max(0.0f, options_.funnel_left_height_m);
   if (h_left > 0.0f) {
@@ -594,13 +594,32 @@ void WindWaterfallSimulation::update_spray(float dt) {
         continue;
       const auto hash =
           static_cast<std::uint32_t>(i + frame + d) * lifetime_hash_multiplier;
+      const auto hash_r = hash * 1664525u + 1013904223u;
       const float lifetime_fraction = static_cast<float>(
           double(hash) / std::numeric_limits<std::uint32_t>::max());
+      const float radius_fraction = static_cast<float>(
+          double(hash_r) / std::numeric_limits<std::uint32_t>::max());
+      // Physical waterfall droplet size spectrum: ~70% fine aerosol mist
+      // (35-85 um, Stokes terminal velocity ~0.04-0.2 m/s) that rides LBM air
+      // updraft vortices, and ~30% heavier splash droplets (0.4-1.2 mm) that
+      // arc and bounce off the funnel.
+      constexpr float kMistFraction = 0.70f;
+      constexpr float kMistMinRadiusM = 35.0e-6f;
+      constexpr float kMistMaxRadiusM = 85.0e-6f;
+      constexpr float kSplashMinRadiusM = 0.4e-3f;
+      constexpr float kSplashMaxRadiusM = 1.2e-3f;
+      const float droplet_radius_m =
+          radius_fraction < kMistFraction
+              ? std::lerp(kMistMinRadiusM, kMistMaxRadiusM,
+                          radius_fraction / kMistFraction)
+              : std::lerp(
+                    kSplashMinRadiusM, kSplashMaxRadiusM,
+                    (radius_fraction - kMistFraction) / (1.0f - kMistFraction));
       // Ihmsen et al. (2012): spawned droplets inherit the exact local fluid
       // velocity with no arbitrary force; upward mist arises physically from
-      // funnel bounce and LBM air updrafts.
+      // funnel bounce and Schiller-Naumann entrainment in LBM air updrafts.
       spray_.append(world_pos, spec.transform.vector_to_world(velocity),
-                    droplet_radius_cells * spec.lattice.spacing,
+                    droplet_radius_m,
                     std::lerp(options.min_lifetime_s, options.max_lifetime_s,
                               lifetime_fraction));
     }

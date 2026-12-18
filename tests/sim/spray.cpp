@@ -88,3 +88,20 @@ TEST_CASE("Spray rejects invalid particles and integration inputs",
   spray.vz.clear();
   CHECK_THROWS_AS(spray.validate(), std::invalid_argument);
 }
+
+TEST_CASE("Schiller-Naumann drag entrains fine 50 um mist in an air updraft",
+          "[sim]") {
+  sim::SprayParticles spray;
+  spray.append({0.5f, 0.2f, 0.5f}, {0.0f, -1.0f, 0.0f}, 50.0e-6f, 2.0f);
+  const auto updraft = [](std::array<float, 3>, std::array<float, 3> &u) {
+    u = {0.0f, 1.5f, 0.0f};
+    return true;
+  };
+  for (int s = 0; s < 40; ++s) {
+    sim::advect_spray(spray, 0.005f, {0.0f, -9.81f, 0.0f}, 1.0f, updraft,
+                      {0.0f, 0.0f, 0.0f}, {1.0f, 1.0f, 1.0f}, true);
+  }
+  REQUIRE(spray.size() == 1);
+  CHECK(spray.vy[0] > 1.0f);
+  CHECK(spray.y[0] > 0.35f);
+}
