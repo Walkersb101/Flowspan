@@ -85,6 +85,11 @@ struct CellRange {
   std::size_t end = 0;
 };
 
+inline int safe_cell_coord(float p, float inv_h) {
+  constexpr double kMaxCell = static_cast<double>((1 << 20) - 2);
+  const double raw = std::floor(static_cast<double>(p) * inv_h);
+  return static_cast<int>(std::clamp(raw, -kMaxCell, kMaxCell));
+}
 inline const CellRange *find_cell(const std::vector<CellRange> &cells,
                                   std::uint64_t key) {
   const auto it = std::lower_bound(
@@ -119,6 +124,10 @@ void SphSolver::validate_options() const {
   if (!std::isfinite(options_.cohesion_strength) ||
       options_.cohesion_strength < 0.0f)
     throw std::invalid_argument("SphOptions::cohesion_strength must be >= 0");
+  if (!std::isfinite(options_.wall_restitution) ||
+      options_.wall_restitution < 0.0f || options_.wall_restitution > 1.0f)
+    throw std::invalid_argument(
+        "SphOptions::wall_restitution must be in [0, 1]");
   for (int a = 0; a < 3; ++a) {
     if (!std::isfinite(options_.gravity_ms2[a]) ||
         !std::isfinite(options_.box_min[a]) ||
@@ -132,6 +141,12 @@ void SphSolver::validate_options() const {
 void SphSolver::seed_block(std::array<float, 3> origin,
                            std::array<float, 3> size,
                            std::array<float, 3> velocity) {
+  for (int a = 0; a < 3; ++a) {
+    if (!std::isfinite(origin[a]) || !std::isfinite(size[a]) ||
+        !(size[a] > 0.0f) || !std::isfinite(velocity[a])) {
+      throw std::invalid_argument("SphSolver::seed_block inputs invalid");
+    }
+  }
   const float dx = options_.particle_spacing_m;
   const int nx = std::max(1, static_cast<int>(std::floor(size[0] / dx)));
   const int ny = std::max(1, static_cast<int>(std::floor(size[1] / dx)));
@@ -178,9 +193,7 @@ void SphSolver::step(float dt) {
   // 1. Morton (Z-order) sort particles into spatially coherent contiguous
   //    memory and build a flat sorted cell-range table (zero per-cell heap
   //    allocations, L1/L2 cache-friendly 27-cell neighborhood traversal).
-  auto cell_coord = [&](float p) {
-    return static_cast<int>(std::floor(p * inv_h));
-  };
+  auto cell_coord = [&](float p) { return safe_cell_coord(p, inv_h); };
   std::vector<std::pair<std::uint64_t, std::size_t>> keys(n);
   for (std::size_t i = 0; i < n; ++i) {
     keys[i] = {
@@ -349,14 +362,24 @@ float SphSolver::cfl_dt(float cfl_target) const {
   if (!std::isfinite(cfl_target) || !(cfl_target > 0.0f))
     throw std::invalid_argument("SphSolver::cfl_dt requires positive target");
   float max_v2 = 0.0f;
+  float max_rho_ratio = 1.0f;
   for (std::size_t i = 0; i < particles.size(); ++i) {
     const float v2 = particles.vx[i] * particles.vx[i] +
                      particles.vy[i] * particles.vy[i] +
                      particles.vz[i] * particles.vz[i];
     max_v2 = std::max(max_v2, v2);
+    if (i < density_.size()) {
+      max_rho_ratio =
+          std::max(max_rho_ratio, density_[i] / options_.rest_density_kg_m3);
+    }
   }
+  // Effective Tait sound speed under compression c_eff = c_s * (rho/rho0)^3
+  // plus Monaghan artificial viscosity stability factor (1 + 0.6 * alpha).
+  const float c_eff = options_.sound_speed_ms *
+                      std::pow(max_rho_ratio, 0.5f * (kTaitGamma - 1.0f));
+  const float visc_scale = 1.0f + 0.6f * options_.viscosity_alpha;
   return cfl_target * smoothing_radius_ /
-         (options_.sound_speed_ms + std::sqrt(max_v2));
+         (c_eff * visc_scale + std::sqrt(max_v2));
 }
 
 sim::Particles SphSolver::extract_isolated(int max_neighbors,
@@ -368,6 +391,58 @@ sim::Particles SphSolver::extract_isolated(int max_neighbors,
   std::vector<int> kept_neighbors;
 
   const std::size_t n = particles.size();
+  if (n == 0) return extracted;
+
+  // Recompute neighbor counts on current positions so newly seeded or recently
+  // moved clusters are never misclassified as isolated.
+  const float h = smoothing_radius_;
+  const float inv_h = 1.0f / h;
+  const float h2 = h * h;
+  std::vector<std::pair<std::uint64_t, std::size_t>> keys(n);
+  for (std::size_t i = 0; i < n; ++i) {
+    keys[i] = {morton_cell(safe_cell_coord(particles.x[i], inv_h),
+                           safe_cell_coord(particles.y[i], inv_h),
+                           safe_cell_coord(particles.z[i], inv_h)),
+               i};
+  }
+  std::sort(keys.begin(), keys.end(),
+            [](const auto &a, const auto &b) { return a.first < b.first; });
+  std::vector<CellRange> cells;
+  cells.reserve(n);
+  for (std::size_t i = 0; i < n;) {
+    const std::uint64_t k = keys[i].first;
+    std::size_t j = i + 1;
+    while (j < n && keys[j].first == k) ++j;
+    cells.push_back(CellRange{k, i, j});
+    i = j;
+  }
+  neighbor_counts_.assign(n, 0);
+  for (std::size_t i = 0; i < n; ++i) {
+    const float xi = particles.x[i], yi = particles.y[i], zi = particles.z[i];
+    const int cx = safe_cell_coord(xi, inv_h);
+    const int cy = safe_cell_coord(yi, inv_h);
+    const int cz = safe_cell_coord(zi, inv_h);
+    int nbrs = 0;
+    for (int dz = -1; dz <= 1; ++dz) {
+      for (int dy = -1; dy <= 1; ++dy) {
+        for (int dx = -1; dx <= 1; ++dx) {
+          const CellRange *range =
+              find_cell(cells, morton_cell(cx + dx, cy + dy, cz + dz));
+          if (!range) continue;
+          for (std::size_t slot = range->begin; slot < range->end; ++slot) {
+            const std::size_t j = keys[slot].second;
+            if (j == i) continue;
+            const float rx = xi - particles.x[j];
+            const float ry = yi - particles.y[j];
+            const float rz = zi - particles.z[j];
+            if (rx * rx + ry * ry + rz * rz < h2) ++nbrs;
+          }
+        }
+      }
+    }
+    neighbor_counts_[i] = nbrs;
+  }
+
   const float min_v2 = min_speed_ms * min_speed_ms;
   auto push = [](sim::Particles &dst, const sim::Particles &src,
                  std::size_t i) {

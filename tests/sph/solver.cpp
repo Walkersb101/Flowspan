@@ -65,7 +65,7 @@ TEST_CASE("SphSolver::extract_isolated separates lonely droplets for spray",
 
   solver.step(solver.cfl_dt(0.3f));
   const auto spray = solver.extract_isolated(2, 1.0f);
-  CHECK(spray.size() == 1);
+  REQUIRE(spray.size() == 1);
   CHECK(solver.particles.size() == cluster_n);
   CHECK(spray.vx[0] == Catch::Approx(3.0f));
 }
