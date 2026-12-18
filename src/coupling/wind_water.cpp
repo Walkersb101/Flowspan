@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <stdexcept>
 #include <utility>
 
@@ -77,6 +78,71 @@ bool sample_air_velocity(const lbm::LbmSolver &air,
   u_air_ms = {float(u_sum[0] * inv_w), float(u_sum[1] * inv_w),
               float(u_sum[2] * inv_w)};
   return true;
+}
+
+// Inclusive bounds of the world-space axis-aligned LBM lattice.
+bool inside_box(std::array<float, 3> pos, std::array<float, 3> lower,
+                std::array<float, 3> upper) {
+  for (std::size_t axis = 0; axis < pos.size(); ++axis)
+    if (!(pos[axis] >= lower[axis] && pos[axis] <= upper[axis])) return false;
+  return true;
+}
+
+std::array<float, 3> lattice_upper(const sim::Lattice3D &lattice) {
+  return lattice.position(lattice.nx, lattice.ny, lattice.nz, {});
+}
+
+// Prefer the finest available stencil of active air cells. When a refinement
+// level has no usable stencil, retry on its coarser levels.
+bool sample_active_air(const lbm::LbmNestedGrid &air,
+                       std::array<float, 3> position,
+                       std::array<float, 3> &velocity) {
+  int sampled_depth = -1;
+  for (int lvl = air.level_count() - 1; lvl >= 0; --lvl) {
+    const int depth = air.level_depth(lvl);
+    if (depth <= sampled_depth) continue;
+    const auto &solver = air.level(lvl);
+    const auto &lattice = solver.lattice();
+    if (inside_box(position, lattice.origin, lattice_upper(lattice)) &&
+        sample_air_velocity(solver, lattice, position, velocity))
+      sampled_depth = depth;
+  }
+  return sampled_depth >= 0;
+}
+
+float funnel_floor_y(const sim::Lattice3D &lattice, float left_height,
+                     float local_x) {
+  const float length = lattice.nx * lattice.spacing;
+  const float x_from_left =
+      std::clamp(local_x - lattice.origin[0], 0.0f, length);
+  return lattice.origin[1] + left_height * (1.0f - x_from_left / length);
+}
+
+bool has_adjacent_air(const flip::MacGrid &grid,
+                      std::array<float, 3> position) {
+  const auto &lattice = grid.cells;
+  const std::array extent{lattice.nx, lattice.ny, lattice.nz};
+  std::array<int, 3> cell{};
+  for (std::size_t axis = 0; axis < cell.size(); ++axis) {
+    const float coord =
+        (position[axis] - lattice.origin[axis]) / lattice.spacing;
+    if (!(coord >= 0.0f && coord < extent[axis])) return false;
+    cell[axis] = static_cast<int>(coord);
+  }
+  if (grid.cell_types[lattice.index(cell[0], cell[1], cell[2])] !=
+      flip::CellType::fluid)
+    return false;
+  for (std::size_t axis = 0; axis < cell.size(); ++axis) {
+    for (int offset : {-1, 1}) {
+      auto neighbor = cell;
+      neighbor[axis] += offset;
+      if (neighbor[axis] >= 0 && neighbor[axis] < extent[axis] &&
+          grid.cell_types[lattice.index(neighbor[0], neighbor[1],
+                                        neighbor[2])] == flip::CellType::air)
+        return true;
+    }
+  }
+  return false;
 }
 
 }  // namespace
@@ -249,6 +315,7 @@ WindWaterfallSimulation::WindWaterfallSimulation(
       sink_(sink),
       chimera_(std::move(water_domains), chimera_options),
       air_(air_lattice, make_air_units(air_lattice, flip_dt_, options_)) {
+  options_.spray.validate();
   const auto [nx, ny, nz] =
       std::array{air_lattice.nx, air_lattice.ny, air_lattice.nz};
   for (int k = 0; k < nz; ++k) {
@@ -306,6 +373,7 @@ WindWaterfallSimulation WindWaterfallSimulation::from_scene_config(
           .air_kinematic_viscosity_m2_s = air.kinematic_viscosity_m2_s,
           .air_smagorinsky_cs = air.smagorinsky_cs,
           .water_flip_ratio = cfg.fluid_domains.front().flip_ratio,
+          .spray = {.gravity_ms2 = cfg.gravity_ms2},
       },
       flip::ChimeraOptions{.world_gravity = cfg.gravity_ms2});
   for (std::size_t d = 0; d < cfg.fluid_domains.size(); ++d) {
@@ -417,27 +485,8 @@ void WindWaterfallSimulation::apply_air_drag_to_cube(float dt) {
 
       const auto world_pos =
           spec.transform.point_to_world({p.x[idx], p.y[idx], p.z[idx]});
-      // Sample active fluid air cells (skipping solid water cells!) from the
-      // finest nested LBM level containing world_pos.
-      std::array<float, 3> u_air_world{0.0f, 0.0f, 0.0f};
-      bool sampled = false;
-      for (int lvl = air_.level_count() - 1; lvl >= 0; --lvl) {
-        const auto &lvl_solver = air_.level(lvl);
-        const auto &llat = lvl_solver.lattice();
-        const float lh = llat.spacing;
-        if (world_pos[0] >= llat.origin[0] &&
-            world_pos[0] <= llat.origin[0] + float(llat.nx) * lh &&
-            world_pos[1] >= llat.origin[1] &&
-            world_pos[1] <= llat.origin[1] + float(llat.ny) * lh &&
-            world_pos[2] >= llat.origin[2] &&
-            world_pos[2] <= llat.origin[2] + float(llat.nz) * lh) {
-          if (sample_air_velocity(lvl_solver, llat, world_pos, u_air_world)) {
-            sampled = true;
-            break;
-          }
-        }
-      }
-      if (!sampled) continue;
+      std::array<float, 3> u_air_world{};
+      if (!sample_active_air(air_, world_pos, u_air_world)) continue;
       const auto u_air = spec.transform.vector_to_local(u_air_world);
       const float rel_x = u_air[0] - p.vx[idx];
       const float rel_y = u_air[1] - p.vy[idx];
@@ -453,7 +502,78 @@ void WindWaterfallSimulation::apply_air_drag_to_cube(float dt) {
   }
 }
 
+void WindWaterfallSimulation::update_spray(float dt) {
+  const auto &options = options_.spray;
+  if (options.max_particles == 0) {
+    spray_.clear();
+    return;
+  }
+  const auto &air_lattice = air_.level(0).lattice();
+  const auto upper = lattice_upper(air_lattice);
+  const auto &main_transform = chimera_.spec(0).transform;
+  const auto below_funnel = [&](std::array<float, 3> position) {
+    const auto local = main_transform.point_to_local(position);
+    return local[1] <=
+           funnel_floor_y(main_lattice_,
+                          std::max(0.0f, options_.funnel_left_height_m),
+                          local[0]);
+  };
+
+  // Existing droplets use the just-advanced air field. Spray is a one-way
+  // visual tracer, so funnel contact discards droplets without changing FLIP
+  // mass.
+  sim::advect_spray(
+      spray_, dt, options.gravity_ms2, options.drag_coefficient,
+      [this](auto position, auto &velocity) {
+        return sample_active_air(air_, position, velocity);
+      },
+      air_lattice.origin, upper);
+  std::size_t survivors = 0;
+  spray_.erase_if([&](std::size_t i) {
+    if (survivors == options.max_particles ||
+        below_funnel({spray_.x[i], spray_.y[i], spray_.z[i]}))
+      return true;
+    ++survivors;
+    return false;
+  });
+
+  // Rotate through marker indices without random state. New droplets start at
+  // age zero on the updated surface and move in the next coupling window.
+  constexpr std::size_t spawn_stride = 16;
+  constexpr float droplet_radius_cells = 0.05f;
+  constexpr std::uint32_t lifetime_hash_multiplier = 2654435761u;
+  const std::size_t frame = spray_step_++;
+  for (int d = 0; d < outlet_domain_index(); ++d) {
+    const auto &spec = chimera_.spec(d);
+    const auto &water = chimera_.domain(d);
+    const auto &p = water.particles;
+    for (std::size_t i = frame % spawn_stride; i < p.size();
+         i += spawn_stride) {
+      if (spray_.size() == options.max_particles) return;
+      const std::array velocity{p.vx[i], p.vy[i], p.vz[i]};
+      if (std::hypot(velocity[0], velocity[1], velocity[2]) <=
+          options.spawn_speed_threshold_ms)
+        continue;
+      const std::array position{p.x[i], p.y[i], p.z[i]};
+      if (!has_adjacent_air(water.grid, position)) continue;
+      const auto world_pos = spec.transform.point_to_world(position);
+      if (!inside_box(world_pos, air_lattice.origin, upper) ||
+          below_funnel(world_pos))
+        continue;
+      const auto hash =
+          static_cast<std::uint32_t>(i + frame + d) * lifetime_hash_multiplier;
+      const float lifetime_fraction = static_cast<float>(
+          double(hash) / std::numeric_limits<std::uint32_t>::max());
+      spray_.append(world_pos, spec.transform.vector_to_world(velocity),
+                    droplet_radius_cells * spec.lattice.spacing,
+                    std::lerp(options.min_lifetime_s, options.max_lifetime_s,
+                              lifetime_fraction));
+    }
+  }
+}
+
 double WindWaterfallSimulation::step(float target_dt) {
+  options_.spray.validate();
   const double window_dt = (target_dt > 0.0f && std::isfinite(target_dt))
                                ? static_cast<double>(target_dt)
                                : static_cast<double>(flip_dt_);
@@ -532,8 +652,6 @@ double WindWaterfallSimulation::step(float target_dt) {
   // from its left wall toward the outlet.
   if (options_.funnel_left_height_m > 0.0f) {
     const float lx = main_lattice_.nx * main_lattice_.spacing;
-    const float ox = main_lattice_.origin[0];
-    const float oy = main_lattice_.origin[1];
     const float h_left = options_.funnel_left_height_m;
     const float inv_len = 1.0f / std::sqrt(lx * lx + h_left * h_left);
     // Outward unit normal pointing into the fluid above y = oy + h_left * (1 -
@@ -548,8 +666,8 @@ double WindWaterfallSimulation::step(float target_dt) {
       for (std::size_t idx = 0; idx < p.size(); ++idx) {
         const auto main_pos = main_transform.point_to_local(
             xform.point_to_world({p.x[idx], p.y[idx], p.z[idx]}));
-        const float x_local = std::clamp(main_pos[0] - ox, 0.0f, lx);
-        const float y_floor = oy + h_left * (1.0f - x_local / lx);
+        const float y_floor =
+            funnel_floor_y(main_lattice_, h_left, main_pos[0]);
         if (main_pos[1] < y_floor) {
           const auto lp = xform.point_to_local(main_transform.point_to_world(
               {main_pos[0], y_floor, main_pos[2]}));
@@ -573,7 +691,9 @@ double WindWaterfallSimulation::step(float target_dt) {
     }
   }
 
-  // 5. Drain markers reaching the sink at the end of the outlet pipe.
+  update_spray(static_cast<float>(plan.window.duration_seconds()));
+
+  // Drain markers reaching the sink at the end of the outlet pipe.
   total_drained_ += sim::drain_particles(
       chimera_.domain(outlet_domain_index()).particles, sink_);
   // Credit the LBM ticks that define the synchronized window. This avoids

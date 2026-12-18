@@ -18,17 +18,21 @@
 #include "sim/scene_config.hpp"
 
 namespace {
+void draw_particle_dot(float x, float y, float z, float radius) {
+  rlVertex3f(x - radius, y, z);
+  rlVertex3f(x + radius, y, z);
+  rlVertex3f(x, y - radius, z);
+  rlVertex3f(x, y + radius, z);
+  rlVertex3f(x, y, z - radius);
+  rlVertex3f(x, y, z + radius);
+}
+
 void draw_particles(const flip::Particles &p, float radius,
                     Color color = {75, 190, 245, 255}) {
   rlBegin(RL_LINES);
   rlColor4ub(color.r, color.g, color.b, color.a);
   for (auto [x, y, z] : p.positions()) {
-    rlVertex3f(x - radius, y, z);
-    rlVertex3f(x + radius, y, z);
-    rlVertex3f(x, y - radius, z);
-    rlVertex3f(x, y + radius, z);
-    rlVertex3f(x, y, z - radius);
-    rlVertex3f(x, y, z + radius);
+    draw_particle_dot(x, y, z, radius);
   }
   rlEnd();
 }
@@ -40,13 +44,17 @@ void draw_transformed_particles(const flip::Particles &p,
   rlColor4ub(color.r, color.g, color.b, color.a);
   for (auto [lx, ly, lz] : p.positions()) {
     const auto [x, y, z] = transform.point_to_world({lx, ly, lz});
-    rlVertex3f(x - radius, y, z);
-    rlVertex3f(x + radius, y, z);
-    rlVertex3f(x, y - radius, z);
-    rlVertex3f(x, y + radius, z);
-    rlVertex3f(x, y, z - radius);
-    rlVertex3f(x, y, z + radius);
+    draw_particle_dot(x, y, z, radius);
   }
+  rlEnd();
+}
+
+void draw_spray(const sim::SprayParticles &spray) {
+  constexpr Color color{225, 240, 255, 180};
+  rlBegin(RL_LINES);
+  rlColor4ub(color.r, color.g, color.b, color.a);
+  for (std::size_t i = 0; i < spray.size(); ++i)
+    draw_particle_dot(spray.x[i], spray.y[i], spray.z[i], spray.radius[i]);
   rlEnd();
 }
 
@@ -456,6 +464,7 @@ int main(int argc, char **argv) {
                       d.max_water_speed_ms, d.max_water_divergence);
           ImGui::Text("Air max speed: %.3f m/s (Ma=%.3f)", d.max_air_speed_ms,
                       d.max_air_mach);
+          ImGui::Text("Spray: %zu", wind_water->spray().size());
           ImGui::Text("Emitted: %zu | Drained: %zu",
                       wind_water->total_emitted(), wind_water->total_drained());
           if (!last_error.empty()) {
@@ -667,6 +676,7 @@ int main(int argc, char **argv) {
                                    wind_water->chimera().spec(idx).transform,
                                    particle_radius, col);
       }
+      draw_spray(wind_water->spray());
       const auto &src = wind_water->source();
       draw_transformed_box(src.origin, src.size, main_water.transform, GREEN);
       const auto &snk = wind_water->sink();

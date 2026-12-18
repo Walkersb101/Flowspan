@@ -1,1 +1,1 @@
-target_sources(flip_tests PRIVATE interface_quantities.cpp piston.cpp sampling.cpp scene_config.cpp transform.cpp)
+target_sources(flip_tests PRIVATE interface_quantities.cpp piston.cpp sampling.cpp scene_config.cpp spray.cpp transform.cpp)

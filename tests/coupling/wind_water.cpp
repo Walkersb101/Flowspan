@@ -330,3 +330,112 @@ TEST_CASE("Waterfall stability reports a nonconverged Chimera window",
   waterfall.step();
   CHECK(waterfall.stability().level == sim::sync::StabilityLevel::ok);
 }
+
+TEST_CASE("Waterfall spray stays bounded and drifts with nested LBM wind",
+          "[coupling][spray]") {
+  constexpr float h = 0.05f;
+  constexpr float dt = 0.008f;
+  const sim::Lattice3D cube(16, 16, 10, h);
+  const flip::ChimeraDomainSpec pipe{
+      sim::Lattice3D(8, 6, 6, h),
+      sim::RigidTransform3D::translation({0.75f, 0.0f, 0.10f}),
+      1,
+  };
+  const sim::ParticleSource source{{0.15f, 0.65f, 0.15f},
+                                   {0.10f, 0.08f, 0.20f},
+                                   {3, 2, 4},
+                                   {0.0f, -0.4f, 0.0f},
+                                   2000};
+  coupling::WindWaterOptions options;
+  options.wind_accel_ms2 = {};
+  // Keep FLIP identical in both runs so only drag on the spray can cause drift.
+  options.drag_coefficient = 0.0f;
+  options.funnel_left_height_m = 0.12f;
+  options.spray.max_particles = 32;
+  coupling::WindWaterfallSimulation calm(cube, pipe, source, {}, dt, options);
+  options.wind_accel_ms2 = {6.0, 0.0, 0.0};
+  coupling::WindWaterfallSimulation windy(cube, pipe, source, {}, dt, options);
+
+  const auto mean_x = [](const sim::SprayParticles &spray) {
+    double sum = 0.0;
+    for (float x : spray.x) sum += x;
+    return sum / double(spray.size());
+  };
+  constexpr float no_spawn_speed_ms = 100.0f;
+  constexpr int spawn_step = 20;
+  constexpr int drift_check_step = 28;
+  for (auto *waterfall : {&calm, &windy}) {
+    waterfall->add_air_refinement_region({0.10f, 0.10f, 0.10f},
+                                         {0.65f, 0.70f, 0.40f}, 2, 1);
+    waterfall->options().spray.spawn_speed_threshold_ms = no_spawn_speed_ms;
+  }
+
+  std::size_t cohort_size = 0;
+  for (int step = 0; step < 50; ++step) {
+    for (auto *waterfall : {&calm, &windy}) {
+      auto &spray_options = waterfall->options().spray;
+      spray_options.spawn_speed_threshold_ms =
+          step == spawn_step || step > drift_check_step
+              ? options.spray.spawn_speed_threshold_ms
+              : no_spawn_speed_ms;
+      waterfall->step();
+      const auto &spray = waterfall->spray();
+      REQUIRE(spray.size() <= options.spray.max_particles);
+      for (std::size_t i = 0; i < spray.size(); ++i) {
+        const float floor =
+            options.funnel_left_height_m * (1.0f - spray.x[i] / (cube.nx * h));
+        CHECK(spray.y[i] > floor);
+        CHECK(spray.age[i] < spray.lifetime[i]);
+        CHECK(std::hypot(spray.vx[i], spray.vy[i], spray.vz[i]) < 8.0f);
+      }
+    }
+    if (step == spawn_step) {
+      cohort_size = calm.spray().size();
+      REQUIRE(cohort_size > 0);
+      REQUIRE(windy.spray().x == calm.spray().x);
+    }
+    if (step == drift_check_step) {
+      // Follow the same droplets through both runs before resuming emission.
+      REQUIRE(calm.spray().size() == cohort_size);
+      REQUIRE(windy.spray().size() == cohort_size);
+      CHECK(mean_x(windy.spray()) > mean_x(calm.spray()) + 0.001);
+    }
+  }
+}
+
+TEST_CASE("A hydrostatic waterfall pool releases no spray",
+          "[coupling][spray]") {
+  constexpr float h = 0.05f;
+  const sim::Lattice3D cube(12, 10, 8, h);
+  const flip::ChimeraDomainSpec pipe{
+      sim::Lattice3D(8, 6, 6, h),
+      sim::RigidTransform3D::translation({0.8f, 0.0f, 0.0f}), 1};
+  const sim::ParticleSource disabled_source{.max_particles = 0};
+  coupling::WindWaterOptions options;
+  options.wind_accel_ms2 = {};
+  coupling::WindWaterfallSimulation waterfall(cube, pipe, disabled_source, {},
+                                              0.008f, options);
+  options.spray.max_particles = 0;
+  coupling::WindWaterfallSimulation reference(cube, pipe, disabled_source, {},
+                                              0.008f, options);
+
+  for (auto *simulation : {&waterfall, &reference}) {
+    auto &pool = simulation->chimera().domain(0);
+    sim::emit_particles(pool.particles,
+                        {{0.0f, 0.0f, 0.0f}, {0.6f, 0.15f, 0.4f}, {24, 6, 16}});
+    pool.transfer_particles_to_grid();
+    REQUIRE_FALSE(pool.particles.x.empty());
+  }
+
+  for (int step = 0; step < 20; ++step) {
+    waterfall.step();
+    reference.step();
+    CHECK(waterfall.spray().empty());
+    const auto rest = waterfall.diagnostics();
+    const auto baseline = reference.diagnostics();
+    CHECK(rest.max_water_speed_ms < 0.05f);
+    // Moving-mask transients are present even with spray disabled.
+    CHECK(rest.max_air_speed_ms == baseline.max_air_speed_ms);
+    CHECK(rest.max_water_speed_ms == baseline.max_water_speed_ms);
+  }
+}
