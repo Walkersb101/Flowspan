@@ -141,6 +141,30 @@ inline std::array<float, 3> closest_point_on_triangle(std::array<float, 3> p,
           a[2] + ab[2] * v + ac[2] * w};
 }
 
+// Ray-triangle intersection along +Y ray from p (Moller-Trumbore) for robust
+// parity inside/outside classification on watertight meshes.
+inline bool ray_hits_triangle_pos_y(std::array<float, 3> p,
+                                    std::array<float, 3> a,
+                                    std::array<float, 3> b,
+                                    std::array<float, 3> c) {
+  constexpr float kEps = 1.0e-7f;
+  const std::array<float, 3> orig{p[0] + 1.37e-6f, p[1], p[2] + 2.91e-6f};
+  const auto e1 = sub(b, a);
+  const auto e2 = sub(c, a);
+  const std::array<float, 3> h{e2[2], 0.0f, -e2[0]};
+  const float det = dot(e1, h);
+  if (std::abs(det) < kEps) return false;
+  const float inv_det = 1.0f / det;
+  const auto s = sub(orig, a);
+  const float u = inv_det * dot(s, h);
+  if (u < 0.0f || u > 1.0f) return false;
+  const auto q = cross(s, e1);
+  const float v = inv_det * q[1];
+  if (v < 0.0f || u + v > 1.0f) return false;
+  const float t = inv_det * dot(e2, q);
+  return t > kEps;
+}
+
 }  // namespace mesh_detail
 
 // Precomputed 3D Signed Distance Field (SDF) built from an imported SurfaceMesh
@@ -179,21 +203,22 @@ class MeshCollider {
               lattice_.origin[2] + (static_cast<float>(k) + 0.5f) * h,
           };
           float best_d2 = std::numeric_limits<float>::infinity();
-          float best_sign = 1.0f;
+          int parity = 0;
           for (std::size_t t = 0; t < mesh.triangles.size(); ++t) {
             const auto &tri = mesh.triangles[t];
-            const auto q = mesh_detail::closest_point_on_triangle(
-                p, mesh.vertices[tri[0]], mesh.vertices[tri[1]],
-                mesh.vertices[tri[2]]);
+            const auto &va = mesh.vertices[tri[0]];
+            const auto &vb = mesh.vertices[tri[1]];
+            const auto &vc = mesh.vertices[tri[2]];
+            const auto q =
+                mesh_detail::closest_point_on_triangle(p, va, vb, vc);
             const auto diff = mesh_detail::sub(p, q);
             const float d2 = mesh_detail::dot(diff, diff);
-            if (d2 < best_d2) {
-              best_d2 = d2;
-              best_sign =
-                  mesh_detail::dot(diff, normals[t]) >= 0.0f ? 1.0f : -1.0f;
-            }
+            if (d2 < best_d2) best_d2 = d2;
+            if (mesh_detail::ray_hits_triangle_pos_y(p, va, vb, vc))
+              parity ^= 1;
           }
-          phi_[lattice_.index(i, j, k)] = best_sign * std::sqrt(best_d2);
+          const float sign = parity ? -1.0f : 1.0f;
+          phi_[lattice_.index(i, j, k)] = sign * std::sqrt(best_d2);
         }
       }
     }
@@ -204,12 +229,32 @@ class MeshCollider {
   // Trilinear signed distance (negative inside solid, positive outside).
   float signed_distance(std::array<float, 3> pos) const {
     const float h = lattice_.spacing;
-    const float fx = std::clamp((pos[0] - lattice_.origin[0]) / h - 0.5f, 0.0f,
-                                static_cast<float>(lattice_.nx - 1) - 1.0e-5f);
-    const float fy = std::clamp((pos[1] - lattice_.origin[1]) / h - 0.5f, 0.0f,
-                                static_cast<float>(lattice_.ny - 1) - 1.0e-5f);
-    const float fz = std::clamp((pos[2] - lattice_.origin[2]) / h - 0.5f, 0.0f,
-                                static_cast<float>(lattice_.nz - 1) - 1.0e-5f);
+    const float max_x =
+        lattice_.origin[0] + static_cast<float>(lattice_.nx) * h;
+    const float max_y =
+        lattice_.origin[1] + static_cast<float>(lattice_.ny) * h;
+    const float max_z =
+        lattice_.origin[2] + static_cast<float>(lattice_.nz) * h;
+    if (pos[0] < lattice_.origin[0] || pos[0] > max_x ||
+        pos[1] < lattice_.origin[1] || pos[1] > max_y ||
+        pos[2] < lattice_.origin[2] || pos[2] > max_z) {
+      const float dx =
+          std::max({lattice_.origin[0] - pos[0], 0.0f, pos[0] - max_x});
+      const float dy =
+          std::max({lattice_.origin[1] - pos[1], 0.0f, pos[1] - max_y});
+      const float dz =
+          std::max({lattice_.origin[2] - pos[2], 0.0f, pos[2] - max_z});
+      return std::sqrt(dx * dx + dy * dy + dz * dz) + 0.5f * h;
+    }
+    const float fx = std::clamp(
+        (pos[0] - lattice_.origin[0]) / h - 0.5f, 0.0f,
+        std::max(0.0f, static_cast<float>(lattice_.nx - 1) - 1.0e-5f));
+    const float fy = std::clamp(
+        (pos[1] - lattice_.origin[1]) / h - 0.5f, 0.0f,
+        std::max(0.0f, static_cast<float>(lattice_.ny - 1) - 1.0e-5f));
+    const float fz = std::clamp(
+        (pos[2] - lattice_.origin[2]) / h - 0.5f, 0.0f,
+        std::max(0.0f, static_cast<float>(lattice_.nz - 1) - 1.0e-5f));
     const int i0 = static_cast<int>(fx);
     const int j0 = static_cast<int>(fy);
     const int k0 = static_cast<int>(fz);

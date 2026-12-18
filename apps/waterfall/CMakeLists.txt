@@ -1,0 +1,8 @@
+add_executable(flowspan_waterfall main.cpp)
+target_link_libraries(flowspan_waterfall PRIVATE flip_core lbm_core sim_sync)
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(flowspan_waterfall PRIVATE -Wall -Wextra -Wpedantic)
+    if(FLIP_NATIVE)
+        target_compile_options(flowspan_waterfall PRIVATE -march=native)
+    endif()
+endif()
