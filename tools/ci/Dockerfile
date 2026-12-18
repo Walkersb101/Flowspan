@@ -2,7 +2,7 @@ FROM ghcr.io/actions/actions-runner:2.339.0
 
 USER root
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    build-essential ccache cmake python3-venv \
+    build-essential ccache cmake gcc-14 g++-14 python3-venv \
     libopenmpi-dev openmpi-bin libgl1-mesa-dev libx11-dev libxrandr-dev \
     libxinerama-dev libxcursor-dev libxi-dev \
     && rm -rf /var/lib/apt/lists/* \
