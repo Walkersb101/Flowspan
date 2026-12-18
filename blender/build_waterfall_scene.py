@@ -97,13 +97,54 @@ def build_cliff_mesh(name: str = "CliffFace") -> bpy.types.Object:
     bm.to_mesh(mesh)
     bm.free()
 
-    # Dark wet mossy basalt rock material.
-    mat = bpy.data.materials.new("BasaltCliff")
+    # Apply Blender's built-in Subsurf + Displace modifiers to sculpt realistic
+    # craggy basalt ravine walls and cliff strata.
+    subsurf = obj.modifiers.new(name="RavineSubsurf", type="SUBSURF")
+    subsurf.levels = 2
+    subsurf.render_levels = 3
+
+    rock_tex = bpy.data.textures.new("BasaltRockTex", type="CLOUDS")
+    rock_tex.noise_scale = 0.22
+    rock_tex.noise_depth = 4
+    disp = obj.modifiers.new(name="RavineDisplace", type="DISPLACE")
+    disp.texture = rock_tex
+    disp.strength = 0.065
+    disp.mid_level = 0.5
+
+    # Procedural wet mossy basalt rock shader: dark wet basalt on steep faces,
+    # lush green Icelandic moss on upward-facing ledges, procedural rock bump.
+    mat = bpy.data.materials.new("MossyBasaltCliff")
     mat.use_nodes = True
-    bsdf = mat.node_tree.nodes.get("Principled BSDF")
-    if bsdf:
-        bsdf.inputs["Base Color"].default_value = (0.09, 0.11, 0.08, 1.0)
-        bsdf.inputs["Roughness"].default_value = 0.65
+    nt = mat.node_tree
+    nt.nodes.clear()
+    n_out = nt.nodes.new("ShaderNodeOutputMaterial")
+    n_bsdf = nt.nodes.new("ShaderNodeBsdfPrincipled")
+    n_bsdf.inputs["Roughness"].default_value = 0.45
+
+    n_geom = nt.nodes.new("ShaderNodeNewGeometry")
+    n_sep = nt.nodes.new("ShaderNodeSeparateXYZ")
+    n_ramp = nt.nodes.new("ShaderNodeValToRGB")
+    n_ramp.color_ramp.elements[0].position = 0.55
+    n_ramp.color_ramp.elements[0].color = (0.045, 0.050, 0.055, 1.0)  # Wet basalt
+    n_ramp.color_ramp.elements[1].position = 0.85
+    n_ramp.color_ramp.elements[1].color = (0.075, 0.16, 0.055, 1.0)  # Moss
+
+    n_noise = nt.nodes.new("ShaderNodeTexNoise")
+    n_noise.inputs["Scale"].default_value = 18.0
+    n_noise.inputs["Detail"].default_value = 8.0
+    n_noise.inputs["Roughness"].default_value = 0.65
+    n_bump = nt.nodes.new("ShaderNodeBump")
+    n_bump.inputs["Strength"].default_value = 0.45
+    n_bump.inputs["Distance"].default_value = 0.04
+
+    nt.links.new(n_geom.outputs["Normal"], n_sep.inputs["Vector"])
+    nt.links.new(n_sep.outputs["Z"], n_ramp.inputs["Fac"])
+    nt.links.new(n_ramp.outputs["Color"], n_bsdf.inputs["Base Color"])
+    nt.links.new(n_geom.outputs["Position"], n_noise.inputs["Vector"])
+    nt.links.new(n_noise.outputs["Fac"], n_bump.inputs["Height"])
+    nt.links.new(n_bump.outputs["Normal"], n_bsdf.inputs["Normal"])
+    nt.links.new(n_bsdf.outputs["BSDF"], n_out.inputs["Surface"])
+
     obj.data.materials.append(mat)
     return obj
 
@@ -164,29 +205,34 @@ def setup_scene_and_render(blend_out: Path, render_out: Path,
     cam_obj.rotation_euler = rot_quat.to_euler()
     bpy.context.scene.camera = cam_obj
 
-    # Sun + sky world lighting.
-    sun_data = bpy.data.lights.new("Sun", type="SUN")
-    sun_data.energy = 3.5
-    sun_obj = bpy.data.objects.new("Sun", sun_data)
-    bpy.context.collection.objects.link(sun_obj)
-    sun_obj.rotation_euler = (math.radians(45), math.radians(15), math.radians(-30))
-
-    world = bpy.data.worlds.new("Sky")
+    # Physical Nishita Sky world lighting for photoreal outdoor illumination.
+    world = bpy.data.worlds.new("NishitaSky")
     world.use_nodes = True
-    bg = world.node_tree.nodes.get("Background")
-    if bg:
-        bg.inputs["Color"].default_value = (0.45, 0.56, 0.68, 1.0)
-        bg.inputs["Strength"].default_value = 0.9
+    wnt = world.node_tree
+    wnt.nodes.clear()
+    w_out = wnt.nodes.new("ShaderNodeOutputWorld")
+    w_bg = wnt.nodes.new("ShaderNodeBackground")
+    w_bg.inputs["Strength"].default_value = 0.85
+    w_sky = wnt.nodes.new("ShaderNodeTexSky")
+    w_sky.sky_type = "NISHITA"
+    w_sky.sun_elevation = math.radians(32.0)
+    w_sky.sun_rotation = math.radians(125.0)
+    w_sky.air_density = 1.2
+    w_sky.dust_density = 1.0
+    wnt.links.new(w_sky.outputs["Color"], w_bg.inputs["Color"])
+    wnt.links.new(w_bg.outputs["Background"], w_out.inputs["Surface"])
     bpy.context.scene.world = world
 
-    # Render with Cycles CPU (reliable headless without GPU/EGL).
+    # Render with Cycles CPU + OpenImageDenoise + AgX color management.
     scene = bpy.context.scene
     scene.render.engine = "CYCLES"
     scene.cycles.device = "CPU"
-    scene.cycles.samples = 24
-    scene.cycles.use_denoising = False
-    scene.render.resolution_x = 960
-    scene.render.resolution_y = 600
+    scene.cycles.samples = 48
+    scene.cycles.use_denoising = True
+    scene.cycles.denoiser = "OPENIMAGEDENOISE"
+    scene.view_settings.view_transform = "AgX"
+    scene.render.resolution_x = 1280
+    scene.render.resolution_y = 720
     scene.render.filepath = str(render_out)
 
     bpy.ops.wm.save_as_mainfile(filepath=str(blend_out))

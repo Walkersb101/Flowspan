@@ -99,9 +99,10 @@ int main(int argc, char **argv) {
 
   std::filesystem::create_directories(out_dir);
 
-  // World box: 2.4 x 1.4 x 0.8 m at h = 0.05 m (48 x 28 x 16 cells).
-  constexpr float h = 0.05f;
-  const sim::Lattice3D domain(48, 28, 16, h, {0.0f, 0.0f, 0.0f});
+  // Higher-resolution world box: 2.4 x 1.4 x 0.8 m at h = 0.035 m
+  // (68 x 40 x 22 cells) for a fuller, high-detail waterfall sheet.
+  constexpr float h = 0.035f;
+  const sim::Lattice3D domain(68, 40, 22, h, {0.0f, 0.0f, 0.0f});
   const std::array<float, 3> box_min = domain.origin;
   const std::array<float, 3> box_max{
       domain.origin[0] + domain.nx * h,
@@ -127,22 +128,21 @@ int main(int argc, char **argv) {
   // Pre-seed plunge pool at base of cliff (x in [1.05, 1.55], y in [0.10,
   // 0.24]).
   const sim::ParticleSource pool_seed{
-      {1.06f, 0.10f, 0.20f},
-      {0.50f, 0.14f, 0.40f},
-      {12, 4, 10},
+      {1.04f, 0.09f, 0.16f},
+      {0.56f, 0.15f, 0.48f},
+      {16, 5, 14},
       {0.1f, 0.0f, 0.0f},
-      40000,
+      80000,
   };
   sim::emit_particles(water.particles, pool_seed);
 
-  // Upper river stream source (flows ~0.8 m across cliff ledge before
-  // dropping).
+  // Upper river stream source (wide, roaring sheet flowing across cliff ledge).
   const sim::ParticleSource river_source{
-      {0.08f, 0.96f, 0.24f},
-      {0.14f, 0.12f, 0.32f},
-      {4, 3, 6},
-      {1.2f, 0.0f, 0.0f},
-      30000,
+      {0.08f, 0.94f, 0.20f},
+      {0.14f, 0.12f, 0.40f},
+      {5, 4, 10},
+      {1.25f, 0.0f, 0.0f},
+      65000,
   };
   const sim::ParticleSink river_sink{
       {2.22f, 0.0f, 0.0f},

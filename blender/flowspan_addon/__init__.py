@@ -171,9 +171,9 @@ class FLOWSPAN_OT_import_frame(bpy.types.Operator):
         nt.nodes.clear()
         n_out = nt.nodes.new("ShaderNodeOutputMaterial")
         n_vol = nt.nodes.new("ShaderNodeVolumePrincipled")
-        n_vol.inputs["Color"].default_value = (0.94, 0.97, 1.0, 1.0)
-        n_vol.inputs["Density"].default_value = 3.2
-        n_vol.inputs["Anisotropy"].default_value = 0.40
+        n_vol.inputs["Color"].default_value = (0.95, 0.98, 1.0, 1.0)
+        n_vol.inputs["Density"].default_value = 0.55
+        n_vol.inputs["Anisotropy"].default_value = 0.55
         nt.links.new(n_vol.outputs["Volume"], n_out.inputs["Volume"])
 
         spray_mat = bpy.data.materials.get("FlowspanSpray") or bpy.data.materials.new("FlowspanSpray")
@@ -197,9 +197,9 @@ class FLOWSPAN_OT_import_frame(bpy.types.Operator):
             _attach_points_to_volume_geonodes(obj, f"{obj_name}_GeoNodes", radius, to_mesh, mat)
             return obj
 
-        import_ply(water_ply, "FlowspanWaterSurface", 0.055, True, water_mat)
-        import_ply(spray_ply, "FlowspanSpray", 0.006, True, spray_mat)
-        import_ply(mist_ply, "FlowspanVolumetricMist", 0.16, False, mist_mat)
+        import_ply(water_ply, "FlowspanWaterSurface", 0.038, True, water_mat)
+        import_ply(spray_ply, "FlowspanSpray", 0.008, True, spray_mat)
+        import_ply(mist_ply, "FlowspanVolumetricMist", 0.13, False, mist_mat)
 
         self.report({"INFO"}, f"Imported Flowspan frame {tag}")
         return {"FINISHED"}
