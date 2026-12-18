@@ -50,11 +50,13 @@ void draw_transformed_particles(const flip::Particles &p,
 }
 
 void draw_spray(const sim::SprayParticles &spray) {
-  constexpr Color color{225, 240, 255, 180};
+  constexpr Color color{245, 252, 255, 235};
   rlBegin(RL_LINES);
   rlColor4ub(color.r, color.g, color.b, color.a);
-  for (std::size_t i = 0; i < spray.size(); ++i)
-    draw_particle_dot(spray.x[i], spray.y[i], spray.z[i], spray.radius[i]);
+  for (std::size_t i = 0; i < spray.size(); ++i) {
+    const float r = std::max(spray.radius[i] * 2.5f, 0.0045f);
+    draw_particle_dot(spray.x[i], spray.y[i], spray.z[i], r);
+  }
   rlEnd();
 }
 
@@ -208,12 +210,15 @@ std::unique_ptr<coupling::WindWaterfallSimulation> make_wind_water_scene() {
 
 int main(int argc, char **argv) {
   bool smoke = false;
+  bool show_air_vectors = true;
   int scene_mode = 0;
   int capture_steps = 0;
   const char *capture_path = nullptr;
   for (int i = 1; i < argc; ++i) {
     if (std::strcmp(argv[i], "--smoke") == 0)
       smoke = true;
+    else if (std::strcmp(argv[i], "--no-air-vectors") == 0)
+      show_air_vectors = false;
     else if (std::strcmp(argv[i], "--chimera") == 0)
       scene_mode = 1;
     else if (std::strcmp(argv[i], "--lbm") == 0)
@@ -427,6 +432,7 @@ int main(int argc, char **argv) {
                              "%.3f");
         }
         ImGui::Checkbox("Floor grid", &show_grid);
+        if (wind_mode()) ImGui::Checkbox("Air vectors", &show_air_vectors);
         ImGui::Checkbox("ImGui widget examples", &show_demo);
       }
       if (ImGui::CollapsingHeader("Diagnostics",
@@ -633,10 +639,16 @@ int main(int argc, char **argv) {
     } else if (lbm_mode()) {
       draw_lbm_field(*lbm_solver, true);
     } else if (wind_mode()) {
-      draw_lbm_field(wind_water->air(), false);
-      for (int lvl = 1; lvl < wind_water->nested_air().level_count(); ++lvl) {
-        draw_lbm_field(wind_water->nested_air().level(lvl), false,
-                       Color{230, 110, 245, 255}, 3);
+      if (show_air_vectors) {
+        draw_lbm_field(wind_water->air(), false);
+        for (int lvl = 1; lvl < wind_water->nested_air().level_count(); ++lvl) {
+          draw_lbm_field(wind_water->nested_air().level(lvl), false,
+                         Color{230, 110, 245, 255}, 3);
+        }
+      } else {
+        draw_transformed_box(wind_water->air().lattice(),
+                             sim::RigidTransform3D::identity(),
+                             Color{100, 145, 185, 255});
       }
       const auto &main_water = wind_water->chimera().spec(0);
       const float funnel_h = wind_water->options().funnel_left_height_m;

@@ -246,9 +246,10 @@ bool SliderFloat(const char *label, float *value, float, float, const char *,
 bool Checkbox(const char *label, bool *value) {
   const std::string_view name = label;
   check(name == "Floor grid" || name == "ImGui widget examples" ||
-            name == "APIC transfer" || name == "Wind gust",
+            name == "APIC transfer" || name == "Wind gust" ||
+            name == "Air vectors",
         "unexpected checkbox");
-  if (name == "Wind gust") return false;
+  if (name == "Wind gust" || name == "Air vectors") return false;
   if (name == "APIC transfer") {
     output().apic = *value;
     if (input().toggle_apic) *value = !*value;
