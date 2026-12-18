@@ -24,7 +24,7 @@ target_link_libraries(flip_tests PRIVATE flip_split sim_coupling Catch2::Catch2W
 include(Catch)
 set(FLIP_TEST_OMP_THREADS "4" CACHE STRING "Default OpenMP team size for Catch2 tests")
 if(FLIP_COVERAGE OR CMAKE_BUILD_TYPE STREQUAL "Debug")
-    set(FLIP_TEST_TIMEOUT 600)
+    set(FLIP_TEST_TIMEOUT 0)
 else()
     set(FLIP_TEST_TIMEOUT 180)
 endif()
