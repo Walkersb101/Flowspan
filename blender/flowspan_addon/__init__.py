@@ -59,6 +59,27 @@ class FlowspanSettings(bpy.types.PropertyGroup):
         min=-12.0,
         max=12.0,
     )
+    sequence_enabled: BoolProperty(
+        name="Timeline Sequence Playback",
+        default=False,
+        description="Automatically load matching baked PLY frames when scrubbing or rendering animation",
+    )
+    sequence_start_sim_frame: IntProperty(
+        name="First Sim Frame",
+        default=48,
+        min=1,
+    )
+    sequence_stride: IntProperty(
+        name="Sim Frame Stride",
+        default=2,
+        min=1,
+    )
+    sequence_hero_mode: BoolProperty(name="Hero Mode", default=False)
+    sequence_preview_mode: BoolProperty(name="Preview Mode", default=True)
+    sequence_pond_blend_radius: FloatProperty(name="Pond Blend Radius", default=0.52)
+    sequence_pond_blend_y: FloatProperty(name="Pond Blend Y", default=0.22)
+    sequence_pond_impact_x: FloatProperty(name="Impact X", default=1.28)
+    sequence_pond_impact_z: FloatProperty(name="Impact Z", default=0.40)
 
 
 def _export_collider_obj(obj_name: str, out_path: Path) -> None:
@@ -545,13 +566,35 @@ class FLOWSPAN_PT_panel(bpy.types.Panel):
 CLASSES = (FlowspanSettings, FLOWSPAN_OT_bake, FLOWSPAN_OT_import_frame, FLOWSPAN_PT_panel)
 
 
+def _flowspan_frame_change_handler(scene):
+    """Loads the matching Flowspan PLY frame on every timeline step when
+    sequence_enabled is active (works in both UI scrubbing and Cycles render)."""
+    s = getattr(scene, "flowspan", None)
+    if s is None or not s.sequence_enabled:
+        return
+    sim_frame = s.sequence_start_sim_frame + (scene.frame_current - 1) * s.sequence_stride
+    bpy.ops.flowspan.import_frame(
+        frame_index=sim_frame,
+        hero_mode=s.sequence_hero_mode,
+        preview_mode=s.sequence_preview_mode,
+        pond_blend_radius=s.sequence_pond_blend_radius,
+        pond_blend_y=s.sequence_pond_blend_y,
+        pond_impact_x=s.sequence_pond_impact_x,
+        pond_impact_z=s.sequence_pond_impact_z,
+    )
+
+
 def register():
     for cls in CLASSES:
         bpy.utils.register_class(cls)
     bpy.types.Scene.flowspan = bpy.props.PointerProperty(type=FlowspanSettings)
+    if _flowspan_frame_change_handler not in bpy.app.handlers.frame_change_pre:
+        bpy.app.handlers.frame_change_pre.append(_flowspan_frame_change_handler)
 
 
 def unregister():
+    if _flowspan_frame_change_handler in bpy.app.handlers.frame_change_pre:
+        bpy.app.handlers.frame_change_pre.remove(_flowspan_frame_change_handler)
     del bpy.types.Scene.flowspan
     for cls in reversed(CLASSES):
         bpy.utils.unregister_class(cls)

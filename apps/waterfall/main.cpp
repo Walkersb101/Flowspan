@@ -82,6 +82,8 @@ int main(int argc, char **argv) {
   std::filesystem::path out_dir = "build/waterfall_cache";
   std::string preset = "fast";
   int frames = 120;
+  int export_stride = 0;  // 0 = default (30 in fast, final-only in hero)
+  int export_start = 1;
   float frame_dt = 1.0f / 60.0f;
   double wind_x = 1.8;
 
@@ -94,6 +96,10 @@ int main(int argc, char **argv) {
       preset = argv[++i];
     } else if (std::strcmp(argv[i], "--frames") == 0 && i + 1 < argc) {
       frames = std::max(1, std::atoi(argv[++i]));
+    } else if (std::strcmp(argv[i], "--export-stride") == 0 && i + 1 < argc) {
+      export_stride = std::max(0, std::atoi(argv[++i]));
+    } else if (std::strcmp(argv[i], "--export-start") == 0 && i + 1 < argc) {
+      export_start = std::max(1, std::atoi(argv[++i]));
     } else if (std::strcmp(argv[i], "--dt") == 0 && i + 1 < argc) {
       frame_dt = std::max(0.001f, std::strtof(argv[++i], nullptr));
     } else if (std::strcmp(argv[i], "--wind-x") == 0 && i + 1 < argc) {
@@ -589,9 +595,13 @@ int main(int argc, char **argv) {
 
     sim_time = plan.window.end_seconds;
 
-    // Write compact binary PLY for water + spray with physical radius + mist.
+    // Write compact binary PLY for water + spray with physical radius + mist +
+    // foam.
     const bool export_frame =
-        (frame == frames) || (!is_hero && frame % 30 == 0);
+        (frame == frames) ||
+        (export_stride > 0 ? (frame >= export_start &&
+                              (frame - export_start) % export_stride == 0)
+                           : (!is_hero && frame % 30 == 0));
     if (export_frame) {
       sim::write_particles_ply_binary(out_dir / frame_filename("water", frame),
                                       water.particles);

@@ -265,7 +265,8 @@ def setup_scene_and_render(blend_out: Path, render_out: Path,
                            cache_dir: Path, binary: Path, frames: int,
                            skip_bake: bool = False,
                            preview: bool = False,
-                           hero: bool = False) -> None:
+                           hero: bool = False,
+                           video: bool = False) -> None:
     bpy.ops.wm.read_factory_settings(use_empty=True)
     flowspan_addon.register()
 
@@ -299,7 +300,7 @@ def setup_scene_and_render(blend_out: Path, render_out: Path,
     )
 
     if not skip_bake:
-        subprocess.run([
+        cmd = [
             str(binary),
             "--collider", str(collider_obj_path),
             "--out-dir", str(cache_dir),
@@ -307,7 +308,10 @@ def setup_scene_and_render(blend_out: Path, render_out: Path,
             "--frames", str(frames),
             "--dt", f"{s.dt_s:.6f}",
             "--wind-x", f"{s.wind_x:.3f}",
-        ], check=True)
+        ]
+        if video:
+            cmd += ["--export-start", "48", "--export-stride", "2"]
+        subprocess.run(cmd, check=True)
 
     # Import final baked frame with reusable noise-feathered radial pond handoff
     # so the dynamic FLIP impact core blends organically into the clear pond!
@@ -377,8 +381,27 @@ def setup_scene_and_render(blend_out: Path, render_out: Path,
     scene.render.resolution_y = 360 if preview else 720
     scene.render.filepath = str(render_out)
 
-    bpy.ops.wm.save_as_mainfile(filepath=str(blend_out))
-    bpy.ops.render.render(write_still=True)
+    if video:
+        # Render animated MP4 directly via Blender's built-in FFmpeg H.264.
+        n_vid_frames = (frames - 48) // 2 + 1
+        s.sequence_enabled = True
+        s.sequence_start_sim_frame = 48
+        s.sequence_stride = 2
+        s.sequence_hero_mode = hero
+        s.sequence_preview_mode = preview
+        scene.frame_start = 1
+        scene.frame_end = n_vid_frames
+        scene.render.fps = 24
+        scene.render.image_settings.file_format = "FFMPEG"
+        scene.render.ffmpeg.format = "MPEG4"
+        scene.render.ffmpeg.codec = "H264"
+        scene.render.ffmpeg.constant_rate_factor = "HIGH"
+        scene.render.filepath = str(render_out)
+        bpy.ops.wm.save_as_mainfile(filepath=str(blend_out))
+        bpy.ops.render.render(animation=True)
+    else:
+        bpy.ops.wm.save_as_mainfile(filepath=str(blend_out))
+        bpy.ops.render.render(write_still=True)
 
 
 if __name__ == "__main__":
@@ -386,9 +409,14 @@ if __name__ == "__main__":
     skip_bake = "--skip-bake" in argv
     preview = "--preview" in argv
     hero = "--hero" in argv
+    video = "--video" in argv
     cache = REPO_ROOT / "build" / ("blender_waterfall_hero_cache" if hero else "blender_waterfall_cache")
     binary = REPO_ROOT / "build" / "headless-release" / "flowspan_waterfall"
     blend = REPO_ROOT / "build" / "waterfall.blend"
-    render = REPO_ROOT / "build" / ("blender_waterfall_preview.png" if preview else "blender_waterfall_render.png")
+    if video:
+        render = REPO_ROOT / "build" / ("blender_waterfall_preview.mp4" if preview else "blender_waterfall_render.mp4")
+    else:
+        render = REPO_ROOT / "build" / ("blender_waterfall_preview.png" if preview else "blender_waterfall_render.png")
     setup_scene_and_render(blend, render, cache, binary, frames=120,
-                           skip_bake=skip_bake, preview=preview, hero=hero)
+                           skip_bake=skip_bake, preview=preview, hero=hero,
+                           video=video)
