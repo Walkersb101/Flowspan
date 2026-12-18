@@ -294,9 +294,18 @@ int main(int argc, char **argv) {
       water.step(static_cast<float>(flip_plan.step_dt_s));
       if (collider) {
         auto &p = water.particles;
+        constexpr float kDomainEps = 1.0e-3f;
         for (std::size_t idx = 0; idx < p.size(); ++idx) {
-          collider->collide_particle(p.x[idx], p.y[idx], p.z[idx], p.vx[idx],
-                                     p.vy[idx], p.vz[idx], 0.05f, 0.08f);
+          if (collider->collide_particle(p.x[idx], p.y[idx], p.z[idx],
+                                         p.vx[idx], p.vy[idx], p.vz[idx], 0.05f,
+                                         0.08f)) {
+            p.x[idx] = std::clamp(p.x[idx], box_min[0] + kDomainEps,
+                                  box_max[0] - kDomainEps);
+            p.y[idx] = std::clamp(p.y[idx], box_min[1] + kDomainEps,
+                                  box_max[1] - kDomainEps);
+            p.z[idx] = std::clamp(p.z[idx], box_min[2] + kDomainEps,
+                                  box_max[2] - kDomainEps);
+          }
         }
       }
     }
