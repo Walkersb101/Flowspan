@@ -299,6 +299,7 @@ def setup_scene_and_render(blend_out: Path, render_out: Path,
         up_axis="Y",
     )
 
+    video_start = 96
     if not skip_bake:
         cmd = [
             str(binary),
@@ -310,7 +311,7 @@ def setup_scene_and_render(blend_out: Path, render_out: Path,
             "--wind-x", f"{s.wind_x:.3f}",
         ]
         if video:
-            cmd += ["--export-start", "48", "--export-stride", "2"]
+            cmd += ["--export-start", str(video_start), "--export-stride", "2"]
         subprocess.run(cmd, check=True)
 
     # Import final baked frame with reusable noise-feathered radial pond handoff
@@ -382,10 +383,11 @@ def setup_scene_and_render(blend_out: Path, render_out: Path,
     scene.render.filepath = str(render_out)
 
     if video:
-        # Render animated MP4 directly via Blender's built-in FFmpeg H.264.
-        n_vid_frames = (frames - 48) // 2 + 1
+        # Render steady-state 3-second MP4 (frames 96..240 @ stride 2 -> 73
+        # frames at 24 fps) directly via Blender's built-in FFmpeg H.264.
+        n_vid_frames = (frames - video_start) // 2 + 1
         s.sequence_enabled = True
-        s.sequence_start_sim_frame = 48
+        s.sequence_start_sim_frame = video_start
         s.sequence_stride = 2
         s.sequence_hero_mode = hero
         s.sequence_preview_mode = preview
@@ -417,6 +419,7 @@ if __name__ == "__main__":
         render = REPO_ROOT / "build" / ("blender_waterfall_preview.mp4" if preview else "blender_waterfall_render.mp4")
     else:
         render = REPO_ROOT / "build" / ("blender_waterfall_preview.png" if preview else "blender_waterfall_render.png")
-    setup_scene_and_render(blend, render, cache, binary, frames=120,
+    sim_frames = 240 if video else 120
+    setup_scene_and_render(blend, render, cache, binary, frames=sim_frames,
                            skip_bake=skip_bake, preview=preview, hero=hero,
                            video=video)

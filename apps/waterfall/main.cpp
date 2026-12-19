@@ -144,7 +144,7 @@ int main(int argc, char **argv) {
   water.transfer_mode = flip::TransferMode::apic;
   water.vorticity_confinement = 4.2f;
   water.gravity = {0.0f, -9.81f, 0.0f};
-  const std::size_t max_water = is_hero ? 4200000u : 700000u;
+  const std::size_t max_water = is_hero ? 4200000u : 900000u;
   water.particles.reserve(max_water);
 
   // Pre-seed a basin-conforming circular/jagged plunge pool below the calm
@@ -182,15 +182,25 @@ int main(int argc, char **argv) {
     wp.resize(write);
   }
 
-  // Upper river stream source: thin continuous slice with coherent lateral
-  // multi-sinusoid turbulence applied per particle on emission.
+  // Gentle low-amplitude sine ebb-and-flow + subtle lateral instability (never
+  // rhythmic bursts) so the waterfall flows continuously and shifts
+  // organically.
   const sim::ParticleSource river_source{
       {0.10f, 0.92f, 0.16f},
       {0.030f, 0.11f, 0.48f},
       is_hero ? std::array<int, 3>{10, 16, 48} : std::array<int, 3>{5, 8, 24},
-      {1.45f, 0.0f, 0.0f},
+      {1.40f, 0.0f, 0.0f},
       max_water,
   };
+  // Pre-fill the upper river channel at t=0 so steady flow establishes quickly.
+  const sim::ParticleSource river_prefill{
+      {0.08f, 0.92f, 0.16f},
+      {0.72f, 0.10f, 0.48f},
+      is_hero ? std::array<int, 3>{96, 14, 48} : std::array<int, 3>{48, 7, 24},
+      {1.35f, 0.0f, 0.0f},
+      max_water,
+  };
+  sim::emit_particles(water.particles, river_prefill);
   // Perimeter level-keeping sinks near outer pond edges so water never piles
   // up against straight domain walls.
   const sim::ParticleSink river_sink_front{
@@ -292,26 +302,28 @@ int main(int argc, char **argv) {
     const auto &flip_plan =
         plan.participants[static_cast<std::size_t>(flip_id)];
 
-    // Emit upper river water with coherent multi-sinusoid lateral turbulence
-    // (creates an asymmetric dominant chute + organic braided secondary streams
-    // rather than uniform parallel sheets).
+    // Emit upper river water with a gentle low-amplitude sine ebb-and-flow
+    // (±14% lateral modulation + ±6% slow discharge breath) so the stream
+    // shifts and destabilizes organically without rhythmic bursts.
     emit_accum += actual_dt;
     while (emit_accum >= emit_interval) {
       const std::size_t before = water.particles.size();
       sim::emit_particles(water.particles, river_source);
       const float t_cur = static_cast<float>(sim_time);
+      const float ebb = 1.0f + 0.06f * std::sin(1.6f * t_cur);
       for (std::size_t idx = before; idx < water.particles.size(); ++idx) {
         const float z = water.particles.z[idx];
-        const float mod = 1.0f + 0.28f * std::sin(6.5f * z + 1.4f * t_cur) +
-                          0.18f * std::cos(13.0f * z - 2.1f * t_cur + 0.9f);
+        const float mod =
+            ebb * (1.0f + 0.09f * std::sin(3.8f * z + 0.9f * t_cur) +
+                   0.05f * std::cos(8.5f * z - 1.3f * t_cur + 0.7f));
         const float cross_vz =
-            0.22f * std::sin(9.0f * z + 1.7f * t_cur) - 0.12f * (z - 0.40f);
+            0.10f * std::sin(6.0f * z + 1.1f * t_cur) - 0.08f * (z - 0.40f);
         water.particles.x[idx] += next_rand() * h_water;
         water.particles.y[idx] += next_rand() * h_water;
         water.particles.z[idx] += next_rand() * h_water;
-        water.particles.vx[idx] = 1.45f * mod + next_rand() * 0.22f;
-        water.particles.vy[idx] += next_rand() * 0.15f;
-        water.particles.vz[idx] = cross_vz + next_rand() * 0.18f;
+        water.particles.vx[idx] = 1.40f * mod + next_rand() * 0.16f;
+        water.particles.vy[idx] += next_rand() * 0.12f;
+        water.particles.vz[idx] = cross_vz + next_rand() * 0.14f;
       }
       emit_accum -= emit_interval;
     }
