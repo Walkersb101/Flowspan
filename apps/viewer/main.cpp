@@ -49,7 +49,7 @@ void draw_transformed_particles(const flip::Particles &p,
   rlEnd();
 }
 
-void draw_spray(const sim::SprayParticles &spray) {
+void draw_spray(const spray::SprayParticles &spray) {
   constexpr Color color{245, 252, 255, 235};
   rlBegin(RL_LINES);
   rlColor4ub(color.r, color.g, color.b, color.a);

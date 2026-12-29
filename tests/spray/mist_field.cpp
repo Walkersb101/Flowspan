@@ -1,4 +1,4 @@
-#include "sim/mist_field.hpp"
+#include "spray/mist_field.hpp"
 
 #include <array>
 #include <catch2/catch_test_macros.hpp>
@@ -16,14 +16,14 @@ namespace {
 using Catch::Matchers::WithinAbs;
 constexpr auto still_air = [](auto) { return std::array{0.0f, 0.0f, 0.0f}; };
 constexpr auto no_solids = [](auto) { return false; };
-constexpr sim::MistOptions passive_mist{.settling_speed_ms = 0.0f,
-                                        .dissipation_rate_s = 0.0f,
-                                        .diffusion_m2_s = 0.0f};
+constexpr spray::MistOptions passive_mist{.settling_speed_ms = 0.0f,
+                                          .dissipation_rate_s = 0.0f,
+                                          .diffusion_m2_s = 0.0f};
 
 }  // namespace
 
 TEST_CASE("Mist splats and samples at cell centers", "[sim][mist]") {
-  sim::MistField mist({2, 2, 2, 0.5f, {2.0f, -1.0f, 3.0f}}, passive_mist);
+  spray::MistField mist({2, 2, 2, 0.5f, {2.0f, -1.0f, 3.0f}}, passive_mist);
   mist.add_density({2.5f, -0.5f, 3.5f}, 4.0f);
 
   CHECK(mist.sample({2.25f, -0.75f, 3.25f}) == 0.5f);
@@ -44,9 +44,9 @@ TEST_CASE("Mist splats and samples at cell centers", "[sim][mist]") {
 
 TEST_CASE("Mist drifts downwind and settles", "[sim][mist]") {
   auto options = passive_mist;
-  options.settling_speed_ms = sim::MistOptions{}.settling_speed_ms;
+  options.settling_speed_ms = spray::MistOptions{}.settling_speed_ms;
   const sim::Lattice3D lattice(12, 12, 3, 0.125f);
-  sim::MistField mist(lattice, options);
+  spray::MistField mist(lattice, options);
   constexpr std::array offset{0.5f, 0.5f, 0.5f};
   const auto start = lattice.position(2, 9, 1, offset);
   mist.add_density(start, 1.0f);
@@ -80,7 +80,7 @@ TEST_CASE("Mist drifts downwind and settles", "[sim][mist]") {
 TEST_CASE("Solid mist cells neither retain nor donate density", "[sim][mist]") {
   auto options = passive_mist;
   options.diffusion_m2_s = 0.05f;
-  sim::MistField mist({3, 1, 1}, options);
+  spray::MistField mist({3, 1, 1}, options);
   const auto obstacle = [](auto position) { return position[0] == 1.5f; };
   const auto wind = [](auto) { return std::array{1.0f, 0.0f, 0.0f}; };
   mist.add_density({0.5f, 0.5f, 0.5f}, 1.0f);
@@ -99,7 +99,7 @@ TEST_CASE("Mist diffusion caps the six-face weight and preserves mass",
           "[sim][mist]") {
   auto options = passive_mist;
   options.diffusion_m2_s = 1.0f;
-  sim::MistField mist({3, 3, 3}, options);
+  spray::MistField mist({3, 3, 3}, options);
   mist.add_density({1.5f, 1.5f, 1.5f}, 1.0f);
   mist.step(10.0f, still_air, no_solids);
   CHECK(mist.sample({1.5f, 1.5f, 1.5f}) == 0.0f);
@@ -116,7 +116,7 @@ TEST_CASE("Mist mass decays exponentially", "[sim][mist]") {
   auto options = passive_mist;
   options.dissipation_rate_s = 0.35f;
   options.diffusion_m2_s = 0.002f;
-  sim::MistField mist({5, 5, 5, 0.5f}, options);
+  spray::MistField mist({5, 5, 5, 0.5f}, options);
   mist.add_density({1.25f, 1.25f, 1.25f}, 1.0f);
   const double initial_mass = mist.total_mass();
   constexpr float dt = 0.25f;
@@ -131,7 +131,7 @@ TEST_CASE("Mist PLY exports active centers with density and radius",
   const auto path =
       std::filesystem::temp_directory_path() /
       ("flowspan_mist_" + std::to_string(std::random_device{}()) + ".ply");
-  sim::MistField mist({2, 1, 1, 0.5f, {2.0f, 0.0f, 0.0f}}, passive_mist);
+  spray::MistField mist({2, 1, 1, 0.5f, {2.0f, 0.0f, 0.0f}}, passive_mist);
   mist.add_density({2.25f, 0.25f, 0.25f}, 0.75f);
   mist.add_density({2.75f, 0.25f, 0.25f}, 0.005f);
   mist.write_mist_ply(path);
@@ -157,15 +157,15 @@ TEST_CASE("Mist PLY exports active centers with density and radius",
 
 TEST_CASE("Mist rejects invalid options and timesteps", "[sim][mist]") {
   const sim::Lattice3D lattice(1, 1, 1);
-  for (auto field :
-       {&sim::MistOptions::settling_speed_ms,
-        &sim::MistOptions::dissipation_rate_s,
-        &sim::MistOptions::diffusion_m2_s, &sim::MistOptions::max_density}) {
+  for (auto field : {&spray::MistOptions::settling_speed_ms,
+                     &spray::MistOptions::dissipation_rate_s,
+                     &spray::MistOptions::diffusion_m2_s,
+                     &spray::MistOptions::max_density}) {
     auto options = passive_mist;
     options.*field = -1.0f;
-    CHECK_THROWS_AS(sim::MistField(lattice, options), std::invalid_argument);
+    CHECK_THROWS_AS(spray::MistField(lattice, options), std::invalid_argument);
   }
-  sim::MistField mist(lattice);
+  spray::MistField mist(lattice);
   for (float dt : {0.0f, -1.0f, std::numeric_limits<float>::quiet_NaN()})
     CHECK_THROWS_AS(mist.step(dt, still_air, no_solids), std::invalid_argument);
 }

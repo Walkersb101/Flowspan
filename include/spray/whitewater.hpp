@@ -11,7 +11,7 @@
 #include <stdexcept>
 #include <vector>
 
-namespace sim {
+namespace spray {
 
 // Structure-of-arrays container for Lagrangian whitewater foam & rising bubble
 // particles (Ihmsen et al. 2012 "Unified Spray, Foam and Air Bubbles").
@@ -195,4 +195,4 @@ inline void write_whitewater_ply_binary(const std::filesystem::path &path,
                              path.string());
 }
 
-}  // namespace sim
+}  // namespace spray

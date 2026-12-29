@@ -529,7 +529,7 @@ void WindWaterfallSimulation::update_spray(float dt) {
   // advection so droplets impact the funnel with their true downward velocity
   // before restitution is applied.
   if (h_left > 0.0f) spray_box_min[1] -= 1.0f;
-  sim::advect_spray(
+  spray::advect_spray(
       spray_, dt, options.gravity_ms2, options.drag_coefficient,
       [this](auto position, auto &velocity) {
         return sample_active_air(air_, position, velocity);

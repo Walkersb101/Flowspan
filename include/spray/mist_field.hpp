@@ -15,7 +15,7 @@
 
 #include "sim/lattice.hpp"
 
-namespace sim {
+namespace spray {
 
 struct MistOptions {
   float settling_speed_ms =
@@ -27,7 +27,7 @@ struct MistOptions {
 
 class MistField {
  public:
-  explicit MistField(Lattice3D lattice, MistOptions options = {})
+  explicit MistField(sim::Lattice3D lattice, MistOptions options = {})
       : options_(validate(options)),
         density_(lattice),
         advected_(lattice),
@@ -121,7 +121,7 @@ class MistField {
            spacing * spacing * spacing;
   }
 
-  const Field3D &density() const { return density_; }
+  const sim::Field3D &density() const { return density_; }
 
   float max_density() const {
     return *std::ranges::max_element(density_.values);
@@ -243,9 +243,9 @@ class MistField {
   }
 
   MistOptions options_;
-  Field3D density_;
-  Field3D advected_;
+  sim::Field3D density_;
+  sim::Field3D advected_;
   std::vector<unsigned char> solid_;
 };
 
-}  // namespace sim
+}  // namespace spray

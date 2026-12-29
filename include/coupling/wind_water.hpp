@@ -11,7 +11,7 @@
 #include "lbm/solver.hpp"
 #include "sim/lattice.hpp"
 #include "sim/source_sink.hpp"
-#include "sim/spray.hpp"
+#include "spray/spray.hpp"
 #include "sync/time_coordinator.hpp"
 
 namespace sim {
@@ -38,7 +38,7 @@ struct WindWaterOptions {
   // Smagorinsky constant for subgrid air turbulence (0 = laminar).
   double air_smagorinsky_cs = 0.15;
   float water_flip_ratio = 0.95f;
-  sim::SprayOptions spray;
+  spray::SprayOptions spray;
 };
 
 struct WindWaterDiagnostics {
@@ -121,7 +121,7 @@ class WindWaterfallSimulation {
     return air_.add_refinement_region(world_min, world_max, refinement_factor,
                                       buffer_cells);
   }
-  const sim::SprayParticles &spray() const { return spray_; }
+  const spray::SprayParticles &spray() const { return spray_; }
   const sim::ParticleSource &source() const { return source_; }
   const sim::ParticleSink &sink() const { return sink_; }
   const WindWaterOptions &options() const { return options_; }
@@ -148,7 +148,7 @@ class WindWaterfallSimulation {
   sim::ParticleSink sink_;
   flip::ChimeraSimulation chimera_;
   lbm::LbmNestedGrid air_;
-  sim::SprayParticles spray_;
+  spray::SprayParticles spray_;
   std::size_t spray_step_ = 0;
   // Only these water-owned solids may be refilled when the water recedes.
   std::vector<std::vector<std::uint8_t>> water_solid_mask_;

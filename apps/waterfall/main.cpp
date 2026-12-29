@@ -16,10 +16,10 @@
 #include "lbm/solver.hpp"
 #include "sim/export.hpp"
 #include "sim/mesh_collider.hpp"
-#include "sim/mist_field.hpp"
 #include "sim/source_sink.hpp"
-#include "sim/spray.hpp"
-#include "sim/whitewater.hpp"
+#include "spray/mist_field.hpp"
+#include "spray/spray.hpp"
+#include "spray/whitewater.hpp"
 #include "sync/time_coordinator.hpp"
 
 namespace {
@@ -245,23 +245,23 @@ int main(int argc, char **argv) {
   }
 
   // 3. Schiller-Naumann ballistic spray + Eulerian volumetric mist field.
-  sim::SprayParticles spray;
-  sim::SprayOptions spray_opts;
+  spray::SprayParticles spray;
+  spray::SprayOptions spray_opts;
   spray_opts.max_particles = is_hero ? 40000 : 18000;
   spray_opts.spawn_speed_threshold_ms = 1.6f;
   spray_opts.min_lifetime_s = 0.5f;
   spray_opts.max_lifetime_s = 1.6f;
 
-  sim::MistOptions mist_opts;
+  spray::MistOptions mist_opts;
   mist_opts.settling_speed_ms = 0.10f;
   mist_opts.dissipation_rate_s = 0.80f;
   mist_opts.diffusion_m2_s = 0.0015f;
-  sim::MistField mist(air_domain, mist_opts);
+  spray::MistField mist(air_domain, mist_opts);
   std::vector<float> mist_deposit_cell(air_domain.size(), 0.0f);
 
   // 3b. Ihmsen-style Lagrangian whitewater foam & rising bubble particles.
-  sim::WhitewaterFoam foam;
-  sim::WhitewaterOptions foam_opts;
+  spray::WhitewaterFoam foam;
+  spray::WhitewaterOptions foam_opts;
   foam_opts.max_particles = is_hero ? 250000 : 50000;
   foam_opts.min_radius_m = is_hero ? 0.0010f : 0.0015f;
   foam_opts.max_radius_m = is_hero ? 0.0026f : 0.0036f;
@@ -446,10 +446,10 @@ int main(int argc, char **argv) {
                                  std::array<float, 3> &vel) {
       return sample_active_lbm_air(air, pos, vel);
     };
-    sim::advect_spray(spray, static_cast<float>(actual_dt),
-                      spray_opts.gravity_ms2, spray_opts.drag_coefficient,
-                      air_sampler, box_min, box_max,
-                      /*use_schiller_naumann=*/true);
+    spray::advect_spray(spray, static_cast<float>(actual_dt),
+                        spray_opts.gravity_ms2, spray_opts.drag_coefficient,
+                        air_sampler, box_min, box_max,
+                        /*use_schiller_naumann=*/true);
     if (collider) {
       for (std::size_t i = 0; i < spray.size(); ++i) {
         collider->collide_particle(spray.x[i], spray.y[i], spray.z[i],
@@ -481,8 +481,8 @@ int main(int argc, char **argv) {
                        water.grid.velocity.w(wi, wj, wk + 1));
       return true;
     };
-    sim::advect_whitewater(foam, static_cast<float>(actual_dt), foam_opts,
-                           liquid_sampler, box_min, box_max);
+    spray::advect_whitewater(foam, static_cast<float>(actual_dt), foam_opts,
+                             liquid_sampler, box_min, box_max);
     if (collider) {
       for (std::size_t i = 0; i < foam.size(); ++i) {
         collider->collide_particle(foam.x[i], foam.y[i], foam.z[i], foam.vx[i],
@@ -631,8 +631,8 @@ int main(int argc, char **argv) {
         }
       }
       mist.write_mist_ply(out_dir / frame_filename("mist", frame), 0.002f);
-      sim::write_whitewater_ply_binary(out_dir / frame_filename("foam", frame),
-                                       foam);
+      spray::write_whitewater_ply_binary(
+          out_dir / frame_filename("foam", frame), foam);
     }
 
     if (frame == 1 || frame % 20 == 0 || frame == frames) {

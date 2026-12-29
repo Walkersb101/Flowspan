@@ -356,7 +356,7 @@ TEST_CASE("Waterfall spray stays bounded and drifts with nested LBM wind",
   options.wind_accel_ms2 = {6.0, 0.0, 0.0};
   coupling::WindWaterfallSimulation windy(cube, pipe, source, {}, dt, options);
 
-  const auto mean_x = [](const sim::SprayParticles &spray) {
+  const auto mean_x = [](const spray::SprayParticles &spray) {
     double sum = 0.0;
     for (float x : spray.x) sum += x;
     return sum / double(spray.size());

@@ -9,7 +9,7 @@
 #include <stdexcept>
 #include <vector>
 
-namespace sim {
+namespace spray {
 
 struct SprayParticles {
   // World-space center and radius (m), velocity (m/s), and age/lifetime (s).
@@ -202,4 +202,4 @@ inline void advect_spray(SprayParticles &spray, float dt,
       [&](std::size_t i) { return spray.age[i] >= spray.lifetime[i]; });
 }
 
-}  // namespace sim
+}  // namespace spray
