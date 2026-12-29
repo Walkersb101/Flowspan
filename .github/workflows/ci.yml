@@ -21,6 +21,69 @@ jobs:
           persist-credentials: false
       - run: pipx run --spec uv uv run tools/format.py --check
 
+  preset-tests:
+    name: ${{ matrix.preset }}
+    runs-on: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'flowspan-ci' || 'ubuntu-24.04' }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        preset: [headless-debug, headless-release, sanitizers]
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install GCC 14
+        if: runner.environment == 'github-hosted'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-14 g++-14
+      - name: Select latest available GCC
+        run: |
+          for v in 15 14; do
+            if command -v "g++-$v" >/dev/null 2>&1; then
+              echo "CC=gcc-$v" >> "$GITHUB_ENV"
+              echo "CXX=g++-$v" >> "$GITHUB_ENV"
+              break
+            fi
+          done
+      - name: Configure
+        # Tests that exercise thread counts set their own team sizes.
+        run: cmake --preset ${{ matrix.preset }} -DFLIP_TEST_OMP_THREADS=1
+      - name: Build
+        run: cmake --build --preset ${{ matrix.preset }} -j "$CI_BUILD_JOBS"
+      - name: Test (complete preset CTest suite)
+        run: ctest --preset ${{ matrix.preset }} -j "$CI_BUILD_JOBS" --no-tests=error
+
+  integration:
+    name: integration (MPI + viewer Release)
+    runs-on: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'flowspan-ci' || 'ubuntu-24.04' }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install MPI, viewer dependencies, and GCC 14
+        if: runner.environment == 'github-hosted'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-14 g++-14 libopenmpi-dev openmpi-bin libgl1-mesa-dev libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev
+      - name: Select latest available GCC
+        run: |
+          for v in 15 14; do
+            if command -v "g++-$v" >/dev/null 2>&1; then
+              echo "CC=gcc-$v" >> "$GITHUB_ENV"
+              echo "CXX=g++-$v" >> "$GITHUB_ENV"
+              break
+            fi
+          done
+      - name: Configure
+        run: cmake --preset integration -DFLIP_TEST_OMP_THREADS=1
+      - name: Build
+        run: cmake --build --preset integration -j "$CI_BUILD_JOBS"
+      - name: Test (complete MPI + viewer suite)
+        run: ctest --preset integration -j "$CI_BUILD_JOBS" --no-tests=error
+
   coverage:
     runs-on: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'flowspan-ci' || 'ubuntu-24.04' }}
     timeout-minutes: 30
@@ -51,94 +114,12 @@ jobs:
           OMPI_MCA_rmaps_base_oversubscribe: "1"
           CMAKE_BUILD_PARALLEL_LEVEL: ${{ env.CI_BUILD_JOBS }}
         run: ${{ runner.environment == 'self-hosted' && 'uv' || 'pipx run --spec uv uv' }} run tools/coverage.py
-
-  unit-tests:
-    name: ${{ matrix.suite }} (${{ matrix.preset }})
-    runs-on: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'flowspan-ci' || 'ubuntu-24.04' }}
-    strategy:
-      fail-fast: false
-      matrix:
-        preset: [headless-debug, headless-release, sanitizers]
-        suite: [flip-apic, chimera-split, lbm, sph, coupling, sim-sync]
-    steps:
-      - uses: actions/checkout@v7.0.1
+      - name: Upload coverage artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
         with:
-          persist-credentials: false
-      - name: Install GCC 14
-        if: runner.environment == 'github-hosted'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y gcc-14 g++-14
-      - name: Select latest available GCC
-        run: |
-          for v in 15 14; do
-            if command -v "g++-$v" >/dev/null 2>&1; then
-              echo "CC=gcc-$v" >> "$GITHUB_ENV"
-              echo "CXX=g++-$v" >> "$GITHUB_ENV"
-              if command -v "gcov-$v" >/dev/null 2>&1; then
-                echo "GCOV=gcov-$v" >> "$GITHUB_ENV"
-              fi
-              break
-            fi
-          done
-      - name: Configure
-        # Tests that exercise thread counts set their own team sizes.
-        run: cmake --preset ${{ matrix.preset }} -DFLIP_TEST_OMP_THREADS=1
-      - name: Build
-        run: cmake --build --preset ${{ matrix.preset }} --target flip_tests -j "$CI_BUILD_JOBS"
-      - name: Test ${{ matrix.suite }}
-        run: |
-          case "${{ matrix.suite }}" in
-            flip-apic)     TAGS="[apic],[vorticity],[projection],[flip]" ;;
-            chimera-split) TAGS="[chimera],[split]" ;;
-            lbm)           TAGS="[lbm]" ;;
-            sph)           TAGS="[sph]" ;;
-            coupling)      TAGS="[coupling]" ;;
-            sim-sync)      TAGS="[sim],[sync]" ;;
-          esac
-          ./build/${{ matrix.preset }}/flip_tests "$TAGS"
-
-  mpi-tests:
-    name: mpi-${{ matrix.suite }}
-    runs-on: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'flowspan-ci' || 'ubuntu-24.04' }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - suite: lbm
-            regex: "^mpi_lbm"
-          - suite: chimera
-            regex: "^mpi_chimera"
-          - suite: coupling
-            regex: "^mpi_world_coupler"
-          - suite: split
-            regex: "^mpi_(split|driver|exchange)"
-    steps:
-      - uses: actions/checkout@v7.0.1
-        with:
-          persist-credentials: false
-      - name: Install MPI and GCC 14
-        if: runner.environment == 'github-hosted'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y gcc-14 g++-14 libopenmpi-dev openmpi-bin
-      - name: Select latest available GCC
-        run: |
-          for v in 15 14; do
-            if command -v "g++-$v" >/dev/null 2>&1; then
-              echo "CC=gcc-$v" >> "$GITHUB_ENV"
-              echo "CXX=g++-$v" >> "$GITHUB_ENV"
-              if command -v "gcov-$v" >/dev/null 2>&1; then
-                echo "GCOV=gcov-$v" >> "$GITHUB_ENV"
-              fi
-              break
-            fi
-          done
-      - name: Configure (MPI)
-        run: cmake -S . -B build/mpi -DCMAKE_BUILD_TYPE=Release -DFLIP_BUILD_VIEWER=OFF -DFLIP_BUILD_MPI=ON -DFLIP_TEST_OMP_THREADS=1
-      - name: Build (MPI)
-        run: cmake --build build/mpi -j "$CI_BUILD_JOBS"
-      - name: Test MPI ${{ matrix.suite }}
-        env:
-          OMPI_MCA_rmaps_base_oversubscribe: "1"
-        run: ctest --test-dir build/mpi -R "${{ matrix.regex }}" --output-on-failure
+          name: coverage-report
+          path: |
+            build/coverage/summary.json
+            build/coverage/index.html
+          if-no-files-found: ignore

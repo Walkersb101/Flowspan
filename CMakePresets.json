@@ -22,6 +22,13 @@
       "cacheVariables": { "CMAKE_BUILD_TYPE": "Release" }
     },
     {
+      "name": "integration",
+      "displayName": "Release with viewer and MPI",
+      "inherits": "release",
+      "binaryDir": "${sourceDir}/build/integration",
+      "cacheVariables": { "FLIP_BUILD_MPI": "ON" }
+    },
+    {
       "name": "headless-debug",
       "displayName": "Debug without graphics",
       "inherits": "debug",
@@ -46,6 +53,7 @@
   "buildPresets": [
     { "name": "debug", "configurePreset": "debug", "configuration": "Debug" },
     { "name": "release", "configurePreset": "release", "configuration": "Release" },
+    { "name": "integration", "configurePreset": "integration", "configuration": "Release" },
     { "name": "headless-debug", "configurePreset": "headless-debug", "configuration": "Debug" },
     { "name": "headless-release", "configurePreset": "headless-release", "configuration": "Release" },
     { "name": "sanitizers", "configurePreset": "sanitizers", "configuration": "Debug" }
@@ -63,6 +71,12 @@
       "inherits": "debug",
       "configurePreset": "release",
       "configuration": "Release"
+    },
+    {
+      "name": "integration",
+      "inherits": "release",
+      "configurePreset": "integration",
+      "environment": { "OMPI_MCA_rmaps_base_oversubscribe": "1" }
     },
     {
       "name": "headless-debug",
