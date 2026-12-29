@@ -83,12 +83,19 @@ is a quick timing tool for the demo, not a representative FLIP benchmark.
 | Interactive viewer, scenario editor, and rendering | [apps/viewer](apps/viewer) · [viewer guide](docs/guides/viewer.md) |
 | Fixed-step headless runner | [apps/headless](apps/headless) |
 | In-process and MPI wave benchmarks | [apps/wave](apps/wave) · [benchmark guide](docs/guides/wave.md) |
+| Solver performance benchmark app | [apps/benchmark](apps/benchmark) |
+| Waterfall scene driver | [apps/waterfall](apps/waterfall) |
 | Single-domain FLIP equations and step | [include/flip](include/flip) · [src/flip](src/flip) · [solver guide](docs/methods/flip.md) |
-| Spray, mist, and foam transport | [Spray API](include/spray) · [spray tests](tests/spray) |
 | Split-domain FLIP, pressure halos, and marker migration | [split API](include/flip/split.hpp) · [src/flip/split](src/flip/split) |
+| Chimera overlapping-grid FLIP and MPI peer | [Chimera API](include/flip/chimera.hpp) · [apps/chimera](apps/chimera) |
+| D3Q19 LBM air solver, nested grids, and MPI peer | [include/lbm](include/lbm) · [src/lbm](src/lbm) · [apps/lbm](apps/lbm) |
+| SPH liquid-fragment solver | [include/sph](include/sph) · [src/sph](src/sph) · [tests/sph](tests/sph) |
+| Spray, mist, and foam transport | [Spray API](include/spray) · [spray tests](tests/spray) |
+| Fluid–fluid and wind–water coupling | [include/coupling](include/coupling) · [src/coupling](src/coupling) · [apps/coupling](apps/coupling) |
 | Time windows, acceptance, and peer protocol | [include/sync](include/sync) · [src/sync](src/sync) |
 | MPI message transport | [include/mpi](include/mpi) · [src/mpi](src/mpi) |
 | Lattices, fields, sampling, and particle storage | [include/sim](include/sim) |
+| Blender add-on and scene builder | [blender/flowspan_addon](blender/flowspan_addon) · [waterfall script](blender/build_waterfall_scene.py) |
 | Component and application tests | [tests](tests) · [tests/apps](tests/apps) |
 | Fluid coupling roadmap and research priorities | [Coupling roadmap](docs/research/coupling-roadmap.md) · [Research priorities](docs/research/priorities.md) · [TODO](docs/TODO.md) |
 | Numerical methods, design decisions, and verification results | [Documentation index](docs/README.md) |

@@ -1,7 +1,7 @@
 # APIC instability in a monolithic wave tank
 
-The outgoing packet from the [coupling survey](coupling-survey.md) also
-fails in a closed, monolithic FLIP tank. There is no shelf, prescribed
+The outgoing packet from the coupling survey (`coupling-survey.md`, not present
+on `main`) also fails in a closed, monolithic FLIP tank. There is no shelf, prescribed
 inlet, relaxation zone or marker exchange during the timestep. The tank
 spans x = −96 to 120 m, with 2 m water depth, 1 m span, 16 m carrier
 wavelength and 7.5 cm initial carrier amplitude. The launch is identical

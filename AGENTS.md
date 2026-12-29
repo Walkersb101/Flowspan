@@ -20,6 +20,51 @@ sandbox. Keep every change aligned with four core principles:
    containers, and explicit data ownership. Optimize only after numerical
    correctness is established and profiling proves a real bottleneck.
 
+## Quick Orientation: Repo Map, Target Graph & Fast Commands
+
+**Start here:** [docs/TODO.md](docs/TODO.md) is the authoritative work order;
+[docs/README.md](docs/README.md) is the documentation index.
+
+### Component map
+
+| Path | Responsibility |
+| --- | --- |
+| `include/sim` | Shared primitives: lattices, fields, sampling, particles, transforms, scene config |
+| `include/sync` · `src/sync` | Time windows, schedules, acceptance, rollback/replay, in-process peer protocol |
+| `include/mpi` · `src/mpi` | Pure MPI transport implementing the sync contract (no solver deps) |
+| `include/flip` · `src/flip` | Monolithic FLIP/APIC, split-domain FLIP, Chimera overlap, vorticity, piston fixture |
+| `include/lbm` · `src/lbm` | D3Q19 Lattice Boltzmann solver, nested grids, and peer exchange |
+| `include/sph` · `src/sph` | Smoothed Particle Hydrodynamics solver for interacting liquid fragments |
+| `include/spray` · `src/spray` | Spray, mist field, and whitewater/foam transport (header-only) |
+| `include/coupling` · `src/coupling` | Physical exchanges, wind–water coupling, adapters, and world coupler |
+| `apps/*` | `viewer`, `headless`, `wave`, `benchmark`, `chimera`, `coupling`, `lbm`, `waterfall` |
+| `tests/*` | Catch2 unit/integration suites matching each component plus `tests/apps/{viewer,wave}` |
+| `tools/*` | `check.py`, `format.py`, `coverage.py`, `simd_audit.py`, `coupling_survey.py`, `ci/` |
+| `blender/flowspan_addon` | Blender add-on and material helpers (plus `blender/build_waterfall_scene.py`) |
+
+### CMake target dependency tree
+
+```text
+sim (INTERFACE)
+├── sim_sync         [PUBLIC sim; PRIVATE Threads::Threads]
+│   └── sim_mpi      [PUBLIC sim_sync, MPI::MPI_CXX]
+├── flip_core        [PUBLIC sim, OpenMP::OpenMP_CXX]
+│   └── flip_split   [PUBLIC flip_core, sim_sync]
+├── lbm_core         [PUBLIC sim, OpenMP::OpenMP_CXX]
+├── sph_core         [PUBLIC sim; PRIVATE OpenMP::OpenMP_CXX]
+├── spray_core (INTERFACE) [INTERFACE sim, OpenMP::OpenMP_CXX]
+└── sim_coupling     [PUBLIC flip_core, lbm_core, spray_core, sim_sync]
+```
+
+### Fast verification commands
+
+- **Fast dev check:** `uv run tools/check.py`
+- **Sanitizers (ASan/UBSan):** `uv run tools/check.py --sanitizers`
+- **Integration (MPI + viewer):** `uv run tools/check.py --integration`
+- **Coverage report:** `uv run tools/check.py --coverage` *(or `uv run tools/coverage.py`)*
+- **Full handback check:** `uv run tools/check.py --full`
+- **Formatting check:** `uv run tools/format.py --check`
+
 ## 1. Check the solver boundary before editing
 
 Read this file and any `AGENTS.md` files governing the paths you will touch.
@@ -88,10 +133,14 @@ example, Bridson, Jiang et al. APIC, MantaFlow, or Enright PLS). Do not
 implement or pursue a novel, unpublished numerical method without explicit
 user approval after presenting that literature comparison.
 
-Cap autonomous numerical probes on an open defect at **two iterations**. If
-two focused probes do not resolve the defect via a clear bug fix or a missing
-standard textbook stage, stop, report the measured evidence, and escalate
-concrete options to the user instead of spiraling through further prototypes.
+Cap autonomous numerical probes on an open defect at **two iterations**. A
+*probe* is a distinct numerical hypothesis or method change (not baseline
+reproduction or instrumentation checks). Record the defect, hypothesis,
+measured outcome, and remaining budget in the active investigation doc so a
+fresh chat does not restart the allowance. If two focused probes do not
+resolve the defect via a clear bug fix or a missing standard textbook stage,
+stop, report the measured evidence, and escalate concrete options to the user
+instead of spiraling through further prototypes.
 
 ### Clean branches and decoupled targets
 
@@ -185,10 +234,14 @@ exercise real transports alongside controlled fault injection.
 
 ## 5. Required tools and reporting
 
-- Use Sol for primary implementation. Choose the lowest-capability model
-  that can reliably perform the required verification.
-- Use the headless presets for solver timestep checks and the sanitizer
-  preset when changing indexing, storage, or memory ownership.
+- Prefer Sol for primary implementation when available; otherwise let the
+  active agent proceed with the required verification. Choose the
+  lowest-capability model that can reliably perform the required checks.
+- Distinguish fast dev verification (`uv run tools/check.py`, or the matching
+  headless CTest preset) from full handback verification (`--sanitizers`,
+  `--integration`, `--coverage`, or `--full`). Use the headless presets for
+  solver timestep checks and the sanitizer preset when changing indexing,
+  storage, or memory ownership.
 - Follow the root `.clang-format` and its pinned clang-format 19.1.7.
   Format C++ with `uv run tools/format.py` before committing and verify with
   `uv run tools/format.py --check`. Keep broad formatting changes separate
