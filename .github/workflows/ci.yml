@@ -1,6 +1,12 @@
 name: CPU tests
 
-on: [push, pull_request, workflow_dispatch]
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+  schedule:
+    # Weekly numerical acceptance run (Sunday 03:00 UTC)
+    - cron: "0 3 * * 0"
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -10,10 +16,12 @@ permissions:
   contents: read
 
 env:
-  CI_BUILD_JOBS: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && '4' || '2' }}
+  GH_BUILD_JOBS: "2"
+  ROCINANTE_BUILD_JOBS: "6"
 
 jobs:
   format:
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7.0.1
@@ -21,9 +29,12 @@ jobs:
           persist-credentials: false
       - run: pipx run --spec uv uv run tools/format.py --check
 
+  # Fast headless presets run in parallel on GitHub-hosted runners so they do
+  # not queue behind heavy MPI/viewer/coverage jobs on Rocinante.
   preset-tests:
+    if: github.event_name != 'schedule'
     name: ${{ matrix.preset }}
-    runs-on: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'flowspan-ci' || 'ubuntu-24.04' }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -34,7 +45,6 @@ jobs:
         with:
           persist-credentials: false
       - name: Install GCC 14
-        if: runner.environment == 'github-hosted'
         run: |
           sudo apt-get update
           sudo apt-get install -y gcc-14 g++-14
@@ -51,11 +61,14 @@ jobs:
         # Tests that exercise thread counts set their own team sizes.
         run: cmake --preset ${{ matrix.preset }} -DFLIP_TEST_OMP_THREADS=1
       - name: Build
-        run: cmake --build --preset ${{ matrix.preset }} -j "$CI_BUILD_JOBS"
+        run: cmake --build --preset ${{ matrix.preset }} -j "$GH_BUILD_JOBS"
       - name: Test (complete preset CTest suite)
-        run: ctest --preset ${{ matrix.preset }} -j "$CI_BUILD_JOBS" --no-tests=error
+        run: ctest --preset ${{ matrix.preset }} -j "$GH_BUILD_JOBS" --no-tests=error
 
+  # MPI + viewer integration uses Rocinante (pre-installed MPI/X11 + 4 GB ccache)
+  # on main pushes, and GitHub-hosted Ubuntu on PRs/feature branches.
   integration:
+    if: github.event_name != 'schedule'
     name: integration (MPI + viewer Release)
     runs-on: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'flowspan-ci' || 'ubuntu-24.04' }}
     timeout-minutes: 30
@@ -80,11 +93,16 @@ jobs:
       - name: Configure
         run: cmake --preset integration -DFLIP_TEST_OMP_THREADS=1
       - name: Build
-        run: cmake --build --preset integration -j "$CI_BUILD_JOBS"
+        run: |
+          JOBS=${{ runner.environment == 'self-hosted' && env.ROCINANTE_BUILD_JOBS || env.GH_BUILD_JOBS }}
+          cmake --build --preset integration -j "$JOBS"
       - name: Test (complete MPI + viewer suite)
-        run: ctest --preset integration -j "$CI_BUILD_JOBS" --no-tests=error
+        run: |
+          JOBS=${{ runner.environment == 'self-hosted' && env.ROCINANTE_BUILD_JOBS || env.GH_BUILD_JOBS }}
+          ctest --preset integration -j "$JOBS" --no-tests=error
 
   coverage:
+    if: github.event_name != 'schedule'
     runs-on: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'flowspan-ci' || 'ubuntu-24.04' }}
     timeout-minutes: 30
     steps:
@@ -112,7 +130,7 @@ jobs:
         env:
           # Two-rank correctness tests can share a CPU slot on hosted runners.
           OMPI_MCA_rmaps_base_oversubscribe: "1"
-          CMAKE_BUILD_PARALLEL_LEVEL: ${{ env.CI_BUILD_JOBS }}
+          CMAKE_BUILD_PARALLEL_LEVEL: ${{ runner.environment == 'self-hosted' && env.ROCINANTE_BUILD_JOBS || env.GH_BUILD_JOBS }}
         run: ${{ runner.environment == 'self-hosted' && 'uv' || 'pipx run --spec uv uv' }} run tools/coverage.py
       - name: Upload coverage artifacts
         if: always()
@@ -122,4 +140,54 @@ jobs:
           path: |
             build/coverage/summary.json
             build/coverage/index.html
+          if-no-files-found: ignore
+
+  # Durable long-run numerical acceptance job (APIC 36s packet study).
+  # Runs on manual dispatch or weekly schedule so known open defects stay
+  # visible without slowing down fast push/PR CI.
+  numerical-acceptance:
+    if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
+    name: numerical-acceptance (APIC packet study)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install GCC 14
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-14 g++-14
+      - name: Select latest available GCC
+        run: |
+          for v in 15 14; do
+            if command -v "g++-$v" >/dev/null 2>&1; then
+              echo "CC=gcc-$v" >> "$GITHUB_ENV"
+              echo "CXX=g++-$v" >> "$GITHUB_ENV"
+              break
+            fi
+          done
+      - name: Build flip_packet_study
+        run: |
+          cmake --preset headless-release -DBUILD_TESTING=OFF
+          cmake --build --preset headless-release --target flip_packet_study -j "$GH_BUILD_JOBS"
+      - name: Run 36-second APIC packet suite and summarize
+        run: |
+          mkdir -p build/numerical-acceptance
+          for level in coarse half-step fine; do
+            OMP_NUM_THREADS=4 build/headless-release/flip_packet_study "$level" apic reference \
+              > "build/numerical-acceptance/apic-$level.csv"
+          done
+          python3 tools/coupling_survey.py --require-packet-bounds \
+            --packet build/numerical-acceptance/apic-coarse.csv \
+            --packet build/numerical-acceptance/apic-half-step.csv \
+            --packet build/numerical-acceptance/apic-fine.csv \
+            --json-out build/numerical-acceptance/summary.json
+      - name: Upload numerical acceptance evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: apic-packet-acceptance
+          path: build/numerical-acceptance/
           if-no-files-found: ignore

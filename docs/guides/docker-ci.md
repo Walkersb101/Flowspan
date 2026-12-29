@@ -1,11 +1,16 @@
 # Flowspan CI on Rocinante
 
-GitHub Actions sends the CPU test and coverage jobs for pushes to `main` to the
-runner labeled `flowspan-ci`. Formatting and all jobs for pull requests, other
-branch pushes, and manual runs use GitHub-hosted Ubuntu. Rocinante runs one job
-at a time with four build and test workers. Its persistent Docker volume has a
-4 GB ccache for C and C++ compiler output. CI still runs the tests and collects
-fresh coverage on every push.
+GitHub Actions splits CI across GitHub-hosted Ubuntu runners and the
+self-hosted runner labeled `flowspan-ci` on Rocinante:
+
+- **GitHub-hosted `ubuntu-24.04` (parallel):** `format`, `headless-debug`,
+  `headless-release`, `sanitizers`, and manual/weekly `numerical-acceptance`,
+  plus all jobs for pull requests and feature branches.
+- **Rocinante (`flowspan-ci`, up to 6 build/test workers):** `integration`
+  (MPI + viewer Release) and `coverage` (MPI + viewer Debug + gcovr) on pushes
+  to `main`, taking advantage of its pre-installed MPI/X11 toolchain and 4 GB
+  persistent ccache volume. CI still runs the tests and collects fresh coverage
+  on every push.
 
 The Compose app lives under `/home/sam/Docker/FlowspanCI`. Its image extends
 GitHub's official Linux runner with the Flowspan toolchain, MPI, and viewer

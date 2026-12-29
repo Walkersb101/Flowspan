@@ -42,18 +42,22 @@ orientation, and clean target boundaries before driving into new solvers.
   and add minimal per-target compile/link contract smoke tests under
   `tests/contracts/`.
 
-### P2 — Diagnostics, Structured Logging & Long-Term Testing
-- [ ] **Adopt a standard C++ logging library** (e.g., `spdlog` or `quill`,
-  optional/pinned via CMake) for structured, thread-safe, leveled logging
-  across apps, coupling drivers, and CLI tools — keeping solver inner loops
-  free of logging overhead.
-- [ ] Redesign `sim::telemetry` (currently preserved on
-  `feature/octree-and-telemetry`) with safe concurrent sink lifetime, portable
-  tests, and a real diagnostic consumer before merging into `main`.
-- [ ] Expand thread-count determinism (1/2/4 threads), conservation, replay,
-  and application-level smoke tests (including Blender export checks).
-- [ ] Add a separate durable numerical acceptance job so known long-run
-  defects stay visible without slowing down fast unit CI.
+### P2 — Diagnostics, Structured Logging & Long-Term Testing *(Complete)*
+- [x] **Adopt `spdlog` (`v1.15.1` header-only)** via `include/sim/log.hpp`
+  (`FLOWSPAN_LOG_*` macros, `NDEBUG` compile-out of trace/debug, thread-safe
+  leveled logging, unit tests in `tests/sim/log.cpp`).
+- [x] Redesign `sim::telemetry` (`include/sim/telemetry.hpp`) with compile-time
+  opt-out (`FLIP_ENABLE_TELEMETRY=OFF`), single atomic-bool disabled fast path,
+  mutex-protected `std::shared_ptr` concurrent sink lifetime, portable
+  `sample_process_snapshot()`, concurrent ASan/UBSan tests, and `--telemetry`
+  integration in `flip_headless`.
+- [x] Expand 1/2/4-thread FLIP & APIC determinism tests
+  (`tests/flip/parallel.cpp`), `flip_headless` CLI + JSONL smoke test, and
+  Blender script syntax checks (`tests/apps/headless/`).
+- [x] Split `.github/workflows/ci.yml` across GitHub-hosted runners (`format`,
+  `headless-debug`, `headless-release`, `sanitizers`) and Rocinante
+  (`integration`, `coverage` with 6 workers), and add a separate manual/weekly
+  `numerical-acceptance` job for the 36-second APIC packet study.
 
 ---
 
