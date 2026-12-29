@@ -1,15 +1,59 @@
 #include <omp.h>
 
+#include <array>
 #include <chrono>
+#include <cstdint>
+#include <filesystem>
 #include <iostream>
+#include <memory>
+#include <optional>
+#include <stdexcept>
+#include <string>
+#include <string_view>
 
 #include "flip/simulation.hpp"
+#include "sim/log.hpp"
 #include "sim/scene_config.hpp"
+#include "sim/telemetry.hpp"
 #include "sync/time_coordinator.hpp"
 
-int main() {
+int main(int argc, char **argv) {
+  int max_frames = -1;
+  std::optional<std::filesystem::path> telemetry_path;
+  for (int i = 1; i < argc; ++i) {
+    const std::string_view arg(argv[i]);
+    if (arg == "--frames" && i + 1 < argc) {
+      max_frames = std::stoi(argv[++i]);
+      if (max_frames <= 0) {
+        FLOWSPAN_LOG_ERROR("--frames must be positive");
+        return 2;
+      }
+    } else if (arg == "--telemetry" && i + 1 < argc) {
+      telemetry_path = std::filesystem::path(argv[++i]);
+    } else if (arg == "--log-level" && i + 1 < argc) {
+      try {
+        sim::log::set_level(argv[++i]);
+      } catch (const std::exception &ex) {
+        FLOWSPAN_LOG_ERROR("{}", ex.what());
+        return 2;
+      }
+    } else {
+      FLOWSPAN_LOG_ERROR(
+          "Usage: flip_headless [--frames N] [--telemetry PATH] [--log-level "
+          "LEVEL]");
+      return 2;
+    }
+  }
+
+  std::optional<sim::telemetry::ScopedTelemetrySink> telemetry_guard;
+  if (telemetry_path) {
+    telemetry_guard.emplace(
+        std::make_shared<sim::telemetry::JsonlTelemetrySink>(*telemetry_path));
+  }
+
   const auto cfg = sim::SceneConfig::default_dam_break();
   cfg.validate();
+  const int total_frames = max_frames > 0 ? max_frames : cfg.total_frames;
   const auto &domain = cfg.fluid_domains.front();
   flip::Simulation simulation(domain.lattice);
   simulation.gravity = domain.transform.vector_to_local(cfg.gravity_ms2);
@@ -18,6 +62,10 @@ int main() {
   simulation.flip_ratio = domain.flip_ratio;
   simulation.vorticity_confinement = domain.vorticity_confinement;
   simulation.reset();
+
+  FLOWSPAN_LOG_INFO("flip_headless: {} particles, {} frames, {} max threads",
+                    simulation.particles.size(), total_frames,
+                    omp_get_max_threads());
 
   const double step_dt = double(cfg.frame_dt_s) / domain.substeps_per_window;
   sim::sync::TimeCoordinator coordinator;
@@ -29,17 +77,31 @@ int main() {
   });
   double time_s = 0.0;
   const auto start = std::chrono::steady_clock::now();
-  for (int frame = 0; frame < cfg.total_frames; ++frame) {
+  for (int frame = 0; frame < total_frames; ++frame) {
+    const auto frame_start = std::chrono::steady_clock::now();
     const auto plan = coordinator.plan_window(time_s, cfg.frame_dt_s, {{}});
     const auto &water = plan.participants.front();
     for (int step = 0; step < water.substeps; ++step)
       simulation.step(static_cast<float>(water.step_dt_s));
     time_s = plan.window.end_seconds;
+    FLOWSPAN_TELEMETRY_EMIT("headless_frame", [&] {
+      const std::chrono::duration<double, std::milli> frame_ms =
+          std::chrono::steady_clock::now() - frame_start;
+      return std::array<sim::telemetry::MetricField, 4>{{
+          {"frame", static_cast<std::int64_t>(frame)},
+          {"sim_time_s", time_s},
+          {"particles",
+           static_cast<std::uint64_t>(simulation.particles.size())},
+          {"frame_ms", frame_ms.count()},
+      }};
+    });
   }
   const auto end = std::chrono::steady_clock::now();
   const std::chrono::duration<double, std::milli> elapsed = end - start;
   const auto steps =
-      static_cast<long long>(cfg.total_frames) * domain.substeps_per_window;
+      static_cast<long long>(total_frames) * domain.substeps_per_window;
+  FLOWSPAN_LOG_INFO("completed {} steps ({:.3f} ms/step)", steps,
+                    elapsed.count() / steps);
   std::cout << simulation.particles.size() << " particles, " << steps
             << " steps, " << omp_get_max_threads() << " max threads, "
             << elapsed.count() / steps << " ms/step\n";

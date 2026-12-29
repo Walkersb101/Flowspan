@@ -14,6 +14,27 @@ set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
 add_library(sim INTERFACE)
 target_include_directories(sim INTERFACE include)
 target_compile_features(sim INTERFACE cxx_std_23)
+option(FLIP_ENABLE_TELEMETRY "Compile in runtime-gated telemetry hooks" ON)
+if(NOT FLIP_ENABLE_TELEMETRY)
+    target_compile_definitions(sim INTERFACE FLOWSPAN_ENABLE_TELEMETRY=0)
+endif()
+
+find_package(spdlog 1.12 QUIET)
+if(NOT spdlog_FOUND)
+    include(FetchContent)
+    set(SPDLOG_BUILD_EXAMPLE OFF CACHE BOOL "" FORCE)
+    set(SPDLOG_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+    set(SPDLOG_INSTALL OFF CACHE BOOL "" FORCE)
+    FetchContent_Declare(spdlog
+        GIT_REPOSITORY https://github.com/gabime/spdlog.git
+        GIT_TAG v1.15.1
+        GIT_SHALLOW TRUE)
+    FetchContent_MakeAvailable(spdlog)
+endif()
+target_link_libraries(sim INTERFACE spdlog::spdlog_header_only)
+target_compile_definitions(sim INTERFACE
+    $<$<CONFIG:Release>:SPDLOG_ACTIVE_LEVEL=SPDLOG_LEVEL_INFO>
+)
 if(FLIP_COVERAGE)
     if(NOT CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
         message(FATAL_ERROR "FLIP_COVERAGE requires GCC")
