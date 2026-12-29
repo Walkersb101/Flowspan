@@ -29,8 +29,7 @@ jobs:
           persist-credentials: false
       - run: pipx run --spec uv uv run tools/format.py --check
 
-  # Fast headless presets run in parallel on GitHub-hosted runners so they do
-  # not queue behind heavy MPI/viewer/coverage jobs on Rocinante.
+  # Fast headless presets run in parallel on GitHub-hosted runners.
   preset-tests:
     if: github.event_name != 'schedule'
     name: ${{ matrix.preset }}
@@ -39,7 +38,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        preset: [headless-debug, headless-release, sanitizers]
+        preset: [headless-debug, headless-release]
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -65,12 +64,47 @@ jobs:
       - name: Test (complete preset CTest suite)
         run: ctest --preset ${{ matrix.preset }} -j "$GH_BUILD_JOBS" --no-tests=error
 
-  # MPI + viewer integration uses Rocinante (pre-installed MPI/X11 + 4 GB ccache)
-  # on main pushes, and GitHub-hosted Ubuntu on PRs/feature branches.
+  # Long runs (sanitizers, integration, coverage, numerical-acceptance) use
+  # Rocinante (6 workers + 4 GB ccache + pre-installed MPI/X11) on main pushes,
+  # manual dispatches, and schedules, and GitHub-hosted Ubuntu on PRs/branches.
+  sanitizers:
+    if: github.event_name != 'schedule'
+    name: sanitizers
+    runs-on: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && 'flowspan-ci' || 'ubuntu-24.04' }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install GCC 14
+        if: runner.environment == 'github-hosted'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-14 g++-14
+      - name: Select latest available GCC
+        run: |
+          for v in 15 14; do
+            if command -v "g++-$v" >/dev/null 2>&1; then
+              echo "CC=gcc-$v" >> "$GITHUB_ENV"
+              echo "CXX=g++-$v" >> "$GITHUB_ENV"
+              break
+            fi
+          done
+      - name: Configure
+        run: cmake --preset sanitizers -DFLIP_TEST_OMP_THREADS=1
+      - name: Build
+        run: |
+          JOBS=${{ runner.environment == 'self-hosted' && env.ROCINANTE_BUILD_JOBS || env.GH_BUILD_JOBS }}
+          cmake --build --preset sanitizers -j "$JOBS"
+      - name: Test (complete sanitizer preset CTest suite)
+        run: |
+          JOBS=${{ runner.environment == 'self-hosted' && env.ROCINANTE_BUILD_JOBS || env.GH_BUILD_JOBS }}
+          ctest --preset sanitizers -j "$JOBS" --no-tests=error
+
   integration:
     if: github.event_name != 'schedule'
     name: integration (MPI + viewer Release)
-    runs-on: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'flowspan-ci' || 'ubuntu-24.04' }}
+    runs-on: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && 'flowspan-ci' || 'ubuntu-24.04' }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7.0.1
@@ -103,7 +137,7 @@ jobs:
 
   coverage:
     if: github.event_name != 'schedule'
-    runs-on: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'flowspan-ci' || 'ubuntu-24.04' }}
+    runs-on: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && 'flowspan-ci' || 'ubuntu-24.04' }}
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7.0.1
@@ -148,7 +182,7 @@ jobs:
   numerical-acceptance:
     if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
     name: numerical-acceptance (APIC packet study)
-    runs-on: ubuntu-24.04
+    runs-on: ${{ github.ref == 'refs/heads/main' && 'flowspan-ci' || 'ubuntu-24.04' }}
     timeout-minutes: 45
     continue-on-error: true
     steps:
@@ -156,6 +190,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Install GCC 14
+        if: runner.environment == 'github-hosted'
         run: |
           sudo apt-get update
           sudo apt-get install -y gcc-14 g++-14
@@ -170,8 +205,9 @@ jobs:
           done
       - name: Build flip_packet_study
         run: |
+          JOBS=${{ runner.environment == 'self-hosted' && env.ROCINANTE_BUILD_JOBS || env.GH_BUILD_JOBS }}
           cmake --preset headless-release -DBUILD_TESTING=OFF
-          cmake --build --preset headless-release --target flip_packet_study -j "$GH_BUILD_JOBS"
+          cmake --build --preset headless-release --target flip_packet_study -j "$JOBS"
       - name: Run 36-second APIC packet suite and summarize
         run: |
           mkdir -p build/numerical-acceptance
