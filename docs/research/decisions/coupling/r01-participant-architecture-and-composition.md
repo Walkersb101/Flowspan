@@ -1,6 +1,6 @@
 # R01 — Participant architecture and composition
 
-Own the in-process C++23 participant and coupling contracts. Extend the existing trial-copy exchange in `include/sim/time_window.hpp` to test FLIP alongside a one-axis mechanical participant. Keep particle, MAC-grid and mechanical state under their respective owners. Defer a public plugin ABI and general scene-graph scheduler until both participants can use the same lifecycle through the headless entry point.
+Own the in-process C++23 participant and coupling contracts. Extend the existing trial-copy exchange in `include/sync/time_window.hpp` to test FLIP alongside a one-axis mechanical participant. Keep particle, MAC-grid and mechanical state under their respective owners. Defer a public plugin ABI and general scene-graph scheduler until both participants can use the same lifecycle through the headless entry point.
 
 MOOSE provides the closest composition reference. Its executioner schedules parent and child solves around transfers and can repeat them within a timestep using relaxed fixed-point iterations. Its LGPL-2.1 MultiApp implementation backs up and restores child applications and assumes libMesh and finite-element problem objects. Borrow the separation between solve, transfer and acceptance. Consider MOOSE as an external participant if a scene needs an existing MOOSE model. [Fixed-point execution](https://mooseframework.inl.gov/syntax/Executioner/FixedPointAlgorithms/) · [MultiApp implementation](https://mooseframework.inl.gov/docs/doxygen/moose/MultiApp_8C_source.html)
 

@@ -3,7 +3,6 @@
 #include <array>
 #include <vector>
 
-#include "flip/piston_projection.hpp"
 #include "sim/lattice.hpp"
 #include "sim/particles.hpp"
 
@@ -48,13 +47,6 @@ struct MacGrid {
   // uses uniform liquid density so uneven marker support does not create
   // hydrostatic drift.
   void project(float dt, TransferMode transfer = TransferMode::flip);
-  // Pressure projection for a fully wetted chamber; positions in x are
-  // reconstructed from the prescribed piston and outlet for this step.
-  PistonProjectionResult project(double dt, const PistonBoundary &boundary,
-                                 Field3D &pressure_pa) {
-    return project_piston_chamber(dt, boundary, velocity, pressure_pa,
-                                  divergence);
-  }
 };
 
 struct Diagnostics {

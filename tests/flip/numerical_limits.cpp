@@ -3,6 +3,7 @@
 #include <limits>
 #include <stdexcept>
 
+#include "flip/piston_projection.hpp"
 #include "flip/simulation.hpp"
 #include "sim/piston.hpp"
 

@@ -1,3 +1,5 @@
+#include "flip/piston_projection.hpp"
+
 #include <algorithm>
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
@@ -120,7 +122,8 @@ TEST_CASE("The MAC chamber applies outlet pressure even at zero divergence",
           "[piston][projection]") {
   flip::MacGrid grid;
   sim::Field3D pressure_pa(grid.cells);
-  const auto result = grid.project(0.01, {0.125, 0, 1.5, 3}, pressure_pa);
+  const auto result = flip::project_piston_chamber(
+      0.01, {0.125, 0, 1.5, 3}, grid.velocity, pressure_pa, grid.divergence);
   CHECK(result.force_x_newtons == -3);
   CHECK(result.relative_volume_flux_m3_per_s == 0);
   CHECK(std::ranges::all_of(pressure_pa.values,

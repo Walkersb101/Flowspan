@@ -10,4 +10,5 @@ target_sources(flip_tests PRIVATE
     simulation.cpp
     vorticity.cpp
 )
+target_link_libraries(flip_tests PRIVATE flip_piston_fixture)
 add_subdirectory(split)
