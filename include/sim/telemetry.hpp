@@ -296,16 +296,22 @@ class ScopedTelemetrySink {
 
   ~ScopedTelemetrySink() {
     if (!engaged_) return;
-    std::lock_guard<std::mutex> lock(detail::sink_mutex());
-    auto& stack = detail::sink_stack();
-    for (auto it = stack.end(); it != stack.begin();) {
-      --it;
-      if (it->id == id_) {
-        stack.erase(it);
-        break;
+    std::shared_ptr<TelemetrySink> removed;
+    {
+      std::lock_guard<std::mutex> lock(detail::sink_mutex());
+      auto& stack = detail::sink_stack();
+      for (auto it = stack.end(); it != stack.begin();) {
+        --it;
+        if (it->id == id_) {
+          removed = std::move(it->sink);
+          stack.erase(it);
+          break;
+        }
       }
+      detail::update_active_flag_locked();
     }
-    detail::update_active_flag_locked();
+    // Destroy `removed` after releasing sink_mutex so a custom sink destructor
+    // can safely inspect telemetry state without deadlocking.
   }
 
  private:

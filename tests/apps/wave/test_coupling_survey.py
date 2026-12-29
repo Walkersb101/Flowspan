@@ -23,6 +23,8 @@ class PacketAcceptanceTest(unittest.TestCase):
                 "elevation_m": 0,
                 "discharge_m2s": 0,
                 "energy_per_density": 0,
+                "initial_wave_energy_per_density": 1.0,
+                "initial_crest_volume_height_m": 0.0,
                 "rest_speed_ms": 0,
                 "peak_speed_ms": 0,
                 "bounds_pass": 1,
@@ -103,6 +105,25 @@ class PacketAcceptanceTest(unittest.TestCase):
         ]
         result = self.read_packet(rest)
         self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_secondary_probe_excessive_speed_is_rejected(self):
+        for row in self.rows:
+            if row["time_s"] == 36 and row["probe_x_m"] == 10:
+                row["peak_speed_ms"] = 9.0
+                row["bounds_pass"] = 1
+        result = self.read_packet(self.rows)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("reference", result.stderr)
+
+    def test_non_rest_zero_energy_scale_with_jump_is_rejected(self):
+        for row in self.rows:
+            row["initial_wave_energy_per_density"] = 0.0
+            if row["time_s"] == 36:
+                row["energy_per_density"] = 99.0
+                row["bounds_pass"] = 1
+        result = self.read_packet(self.rows)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("reference", result.stderr)
 
 
 if __name__ == "__main__":

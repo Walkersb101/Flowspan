@@ -61,10 +61,11 @@ orientation, and clean target boundaries before driving into new solvers.
   `numerical-acceptance` job for the 36-second APIC packet study.
 
 ### P3 — Config-Driven Tooling & Machine-Readable Reports *(Backlog)*
-- [ ] Replace hardcoded paths, object lists, and build-target assumptions in
-  `tools/` scripts (such as `tools/simd_audit.py`, `tools/coverage.py`, and
-  `tools/check.py`) with declarative config files (e.g., TOML/JSON) so tools
-  stay decoupled from internal CMake layouts.
+- [ ] Move hardcoded paths, object lists, thresholds, and build-target
+  assumptions out of `tools/` scripts (such as `tools/simd_audit.py`,
+  `tools/coverage.py`, and `tools/check.py`) into simple, obvious declarative
+  config files (per-tool, or shared where multiple tools naturally read the
+  same settings) so configuration is easy to find and edit in one place.
 - [ ] Standardize an opt-in machine-readable flag (e.g., `--json`, keeping
   clear human-readable output as the default) across all `tools/` scripts so
   automated runs can generate compact, structured reports that agents can

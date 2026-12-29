@@ -79,12 +79,13 @@ APIC now uses the same liquid density at each pressure face, with the
 existing wet–air distances in the tank without voxel walls. The unequal-support
 regression duplicated the markers in half of a 2 m-deep pool. It failed at
 0.03628 m/s with the deposited pressure metric and passes the 0.0001 m/s
-limit with uniform density. The production solver also advects APIC
-markers with a cellwise reconstruction of the projected MAC flux. Its
-pointwise divergence in a cell equals the projected discrete divergence.
-This change bounds the energy drift in the original coarse run. Its
-tangential velocity can jump across cell faces, so the wave measurements
-also exercise transport through those discontinuities.
+limit with uniform density. In the historical RT0 study below, the solver
+also advected APIC markers with a cellwise reconstruction of the projected MAC
+flux whose pointwise divergence in a cell equaled the projected discrete
+divergence. That change bounded the energy drift in the original coarse run,
+though its tangential velocity jumped across cell faces, so the wave
+measurements also exercised transport through those discontinuities. On `main`,
+APIC retains standard staggered trilinear MAC advection instead of RT0.
 
 | Cell size (m) | Time step (ms) | Peak speed (m/s) | Peak energy change / initial wave energy | First bound failure (s) |
 | ---: | ---: | ---: | ---: | ---: |
@@ -104,8 +105,10 @@ also exercise transport through those discontinuities.
 > | 0.25 | 12.5 | 1.556 | Pass |
 
 The limits remain 0.6 m/s and four times the initial wave-energy scale.
-The two grids pass at the same step-to-cell ratio. The timestep-only
-check still fails. The original launch rounds the marker count in each
+In the historical RT0 table above, both grids passed at the same step-to-cell
+ratio while the timestep-only check still failed; on `main` (standard trilinear
+advection), both coarse runs currently fail while the fine run passes. The
+original launch rounds the marker count in each
 column. Its initial volume-derived crest is 0.000 m on the coarse grid
 and 0.122 m on the fine grid for a prescribed 0.075 m crest. The bounds
 therefore measure stability of those launches. A convergence claim for

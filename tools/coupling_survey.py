@@ -142,35 +142,64 @@ def packet_summary(path):
     first_probe = min(probes)
     for case in cases:
         # Energy, speed and work apply to the full tank, repeated at each probe.
+        # Validate every probe row so a failure on a secondary probe cannot hide.
+        case_rows = [row for row in data if row["case"] == case]
         subset = sorted(
-            (row for row in data if row["case"] == case and float(row["probe_x_m"]) == first_probe),
+            (row for row in case_rows if float(row["probe_x_m"]) == first_probe),
             key=lambda row: float(row["time_s"]),
         )
+        rows_by_time = {}
+        for row in case_rows:
+            rows_by_time.setdefault(float(row["time_s"]), []).append(row)
+
         energy = column(subset, "energy_per_density")
         speeds = column(subset, "peak_speed_ms")
+        all_speeds = column(case_rows, "peak_speed_ms")
+        all_energies = column(case_rows, "energy_per_density")
         flags = column(subset, "bounds_pass") if "bounds_pass" in subset[0] else []
+        has_scale = "initial_wave_energy_per_density" in subset[0]
         scale = (
             column(subset, "initial_wave_energy_per_density")[0]
-            if "initial_wave_energy_per_density" in subset[0]
+            if has_scale
             else None
         )
         step_passes = []
-        for idx, (speed, value) in enumerate(zip(speeds, energy)):
+        for idx, row0 in enumerate(subset):
+            t_val = float(row0["time_s"])
+            probe_rows = rows_by_time[t_val]
             csv_ok = (flags[idx] == 1) if flags else True
-            speed_ok = math.isfinite(speed) and speed <= PACKET_SPEED_LIMIT_MS
-            if scale is None or scale == 0.0:
-                energy_ok = True
-            elif scale > 0.0:
-                ratio = abs(value - energy[0]) / scale
-                energy_ok = math.isfinite(ratio) and ratio <= PACKET_ENERGY_RATIO_LIMIT
-            else:
-                energy_ok = False
-            step_passes.append(csv_ok and speed_ok and energy_ok)
+            row_ok = csv_ok
+            for prow in probe_rows:
+                pspeed = float(prow["peak_speed_ms"])
+                penergy = float(prow["energy_per_density"])
+                if not (math.isfinite(pspeed) and pspeed <= PACKET_SPEED_LIMIT_MS):
+                    row_ok = False
+                if not math.isfinite(penergy):
+                    row_ok = False
+                if case == "rest":
+                    if has_scale:
+                        pscale = float(prow["initial_wave_energy_per_density"])
+                        if not (math.isfinite(pscale) and pscale >= 0.0):
+                            row_ok = False
+                else:
+                    if not has_scale:
+                        row_ok = False
+                    else:
+                        pscale = float(prow["initial_wave_energy_per_density"])
+                        if not (math.isfinite(pscale) and pscale > 0.0):
+                            row_ok = False
+                        else:
+                            ratio = abs(penergy - energy[0]) / pscale
+                            if not (math.isfinite(ratio) and ratio <= PACKET_ENERGY_RATIO_LIMIT):
+                                row_ok = False
+            step_passes.append(row_ok)
         bounds[case] = {
-            "rest_speed_ms": max(column(subset, "rest_speed_ms")),
-            "peak_water_speed_ms": max(speeds),
-            "min_mechanical_energy_per_density": min(energy),
-            "max_abs_mechanical_energy_change_per_density": max(abs(value - energy[0]) for value in energy),
+            "rest_speed_ms": max(column(case_rows, "rest_speed_ms")),
+            "peak_water_speed_ms": max(all_speeds),
+            "min_mechanical_energy_per_density": min(all_energies),
+            "max_abs_mechanical_energy_change_per_density": max(
+                abs(value - energy[0]) for value in all_energies
+            ),
             "bounds_pass": all(step_passes) if flags else (False if not all(step_passes) else None),
         }
         if flags or not all(step_passes):
