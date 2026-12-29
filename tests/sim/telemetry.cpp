@@ -9,6 +9,7 @@
 #include <fstream>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -99,6 +100,8 @@ TEST_CASE("sim::telemetry disabled fast path skips field builder",
   });
   CHECK_FALSE(invoked);
 }
+
+#if FLOWSPAN_ENABLE_TELEMETRY
 
 TEST_CASE("JsonlTelemetrySink writes escaped valid JSON lines",
           "[sim][telemetry]") {
@@ -193,6 +196,36 @@ TEST_CASE("ScopedTelemetrySink restores previous sink on nested scopes",
   CHECK(outer->count.load() == 1);
 }
 
+TEST_CASE("ScopedTelemetrySink handles out-of-order destruction",
+          "[sim][telemetry]") {
+  auto sink_a = std::make_shared<CountingSink>();
+  auto sink_b = std::make_shared<CountingSink>();
+
+  std::optional<sim::telemetry::ScopedTelemetrySink> scope_a;
+  std::optional<sim::telemetry::ScopedTelemetrySink> scope_b;
+
+  scope_a.emplace(sink_a);
+  CHECK(sim::telemetry::is_active());
+  CHECK(sim::telemetry::current_sink() == sink_a);
+
+  scope_b.emplace(sink_b);
+  CHECK(sim::telemetry::is_active());
+  CHECK(sim::telemetry::current_sink() == sink_b);
+
+  scope_a.reset();
+  CHECK(sim::telemetry::is_active());
+  CHECK(sim::telemetry::current_sink() == sink_b);
+  FLOWSPAN_TELEMETRY_EMIT("after_a_destroyed", [] {
+    return std::array<sim::telemetry::MetricField, 0>{};
+  });
+
+  scope_b.reset();
+  CHECK_FALSE(sim::telemetry::is_active());
+  CHECK(sim::telemetry::current_sink() == nullptr);
+  CHECK(sink_a->count.load() == 0);
+  CHECK(sink_b->count.load() == 1);
+}
+
 TEST_CASE("Concurrent emitters survive ScopedTelemetrySink attach/detach churn",
           "[sim][telemetry]") {
   std::atomic<bool> stop{false};
@@ -237,6 +270,89 @@ TEST_CASE("Concurrent emitters survive ScopedTelemetrySink attach/detach churn",
   CHECK(sink_received.load() ==
         total_emitted.load() + static_cast<std::uint64_t>(kOwnerIterations));
 }
+
+TEST_CASE("Concurrent overlapping ScopedTelemetrySink guards restore cleanly",
+          "[sim][telemetry]") {
+  std::atomic<bool> stop{false};
+  std::atomic<std::uint64_t> sink_received{0};
+
+  std::vector<std::thread> emitters;
+  for (int t = 0; t < 2; ++t) {
+    emitters.emplace_back([&stop, t] {
+      std::uint64_t seq = 0;
+      while (!stop.load(std::memory_order_relaxed)) {
+        sim::telemetry::emit_if_active("overlap", [t, &seq] {
+          return std::array<sim::telemetry::MetricField, 2>{
+              sim::telemetry::MetricField{"thread", std::int64_t{t}},
+              sim::telemetry::MetricField{"seq", seq++}};
+        });
+      }
+    });
+  }
+
+  std::vector<std::thread> owners;
+  constexpr int kOwnerThreads = 4;
+  constexpr int kIterations = 100;
+  for (int t = 0; t < kOwnerThreads; ++t) {
+    owners.emplace_back([&sink_received] {
+      for (int i = 0; i < kIterations; ++i) {
+        auto sink_a = std::make_shared<CountingSink>(&sink_received);
+        auto sink_b = std::make_shared<CountingSink>(&sink_received);
+        std::optional<sim::telemetry::ScopedTelemetrySink> scope_a;
+        std::optional<sim::telemetry::ScopedTelemetrySink> scope_b;
+        scope_a.emplace(sink_a);
+        std::this_thread::yield();
+        scope_b.emplace(sink_b);
+        std::this_thread::yield();
+        scope_a.reset();
+        std::this_thread::yield();
+        scope_b.reset();
+      }
+    });
+  }
+
+  for (auto& th : owners) {
+    th.join();
+  }
+  stop.store(true, std::memory_order_relaxed);
+  for (auto& th : emitters) {
+    th.join();
+  }
+
+  CHECK_FALSE(sim::telemetry::is_active());
+  CHECK(sim::telemetry::current_sink() == nullptr);
+}
+
+#else
+
+TEST_CASE("sim::telemetry compile-time disabled path is a no-op",
+          "[sim][telemetry]") {
+  static_assert(!sim::telemetry::is_active());
+  CHECK_FALSE(sim::telemetry::is_active());
+  CHECK(sim::telemetry::current_sink() == nullptr);
+
+  auto sink = std::make_shared<CountingSink>();
+  CHECK(sim::telemetry::exchange_sink(sink) == nullptr);
+  {
+    sim::telemetry::ScopedTelemetrySink scope(sink);
+    CHECK_FALSE(sim::telemetry::is_active());
+    CHECK(sim::telemetry::current_sink() == nullptr);
+
+    bool invoked = false;
+    sim::telemetry::emit_if_active("disabled", [&] {
+      invoked = true;
+      return std::array<sim::telemetry::MetricField, 0>{};
+    });
+    FLOWSPAN_TELEMETRY_EMIT("disabled_macro", [&] {
+      invoked = true;
+      return std::array<sim::telemetry::MetricField, 0>{};
+    });
+    CHECK_FALSE(invoked);
+  }
+  CHECK(sink->count.load() == 0);
+}
+
+#endif
 
 TEST_CASE("sample_process_snapshot returns valid values when supported",
           "[sim][telemetry]") {

@@ -21,6 +21,7 @@
 #include <string_view>
 #include <utility>
 #include <variant>
+#include <vector>
 
 namespace sim::telemetry {
 
@@ -126,19 +127,35 @@ inline void append_json_value(std::string& out, const MetricValue& value) {
       value);
 }
 
+struct SinkEntry {
+  std::uint64_t id{0};
+  std::shared_ptr<TelemetrySink> sink;
+};
+
 inline std::mutex& sink_mutex() {
   static std::mutex mutex;
   return mutex;
 }
 
-inline std::shared_ptr<TelemetrySink>& active_sink_storage() {
-  static std::shared_ptr<TelemetrySink> sink;
-  return sink;
+inline std::vector<SinkEntry>& sink_stack() {
+  static std::vector<SinkEntry> stack;
+  return stack;
+}
+
+inline std::uint64_t& next_sink_id() noexcept {
+  static std::uint64_t next_id = 1;
+  return next_id;
 }
 
 inline std::atomic<bool>& active_flag() noexcept {
   static std::atomic<bool> active{false};
   return active;
+}
+
+inline void update_active_flag_locked() noexcept {
+  const auto& stack = sink_stack();
+  const bool has_sink = !stack.empty() && stack.back().sink != nullptr;
+  active_flag().store(has_sink, std::memory_order_release);
 }
 
 inline std::chrono::steady_clock::time_point epoch() noexcept {
@@ -152,7 +169,10 @@ inline void emit_snapshot(std::string_view event_type,
   std::shared_ptr<TelemetrySink> sink;
   {
     std::lock_guard<std::mutex> lock(sink_mutex());
-    sink = active_sink_storage();
+    const auto& stack = sink_stack();
+    if (!stack.empty()) {
+      sink = stack.back().sink;
+    }
   }
   if (!sink) return;
   const double t_s =
@@ -222,16 +242,29 @@ inline bool is_active() noexcept {
 
 inline std::shared_ptr<TelemetrySink> current_sink() {
   std::lock_guard<std::mutex> lock(detail::sink_mutex());
-  return detail::active_sink_storage();
+  const auto& stack = detail::sink_stack();
+  return stack.empty() ? nullptr : stack.back().sink;
 }
 
 inline std::shared_ptr<TelemetrySink> exchange_sink(
     std::shared_ptr<TelemetrySink> next) {
   std::lock_guard<std::mutex> lock(detail::sink_mutex());
-  auto prev = std::move(detail::active_sink_storage());
-  const bool has_sink = static_cast<bool>(next);
-  detail::active_sink_storage() = std::move(next);
-  detail::active_flag().store(has_sink, std::memory_order_release);
+  auto& stack = detail::sink_stack();
+  std::shared_ptr<TelemetrySink> prev;
+  if (stack.empty()) {
+    if (next) {
+      stack.push_back(
+          detail::SinkEntry{detail::next_sink_id()++, std::move(next)});
+    }
+  } else {
+    prev = std::move(stack.back().sink);
+    if (next) {
+      stack.back().sink = std::move(next);
+    } else {
+      stack.pop_back();
+    }
+  }
+  detail::update_active_flag_locked();
   return prev;
 }
 
@@ -244,26 +277,39 @@ inline void emit_if_active(std::string_view event_type,
 
 class ScopedTelemetrySink {
  public:
-  explicit ScopedTelemetrySink(std::shared_ptr<TelemetrySink> sink)
-      : previous_(exchange_sink(std::move(sink))), engaged_(true) {}
+  explicit ScopedTelemetrySink(std::shared_ptr<TelemetrySink> sink) {
+    std::lock_guard<std::mutex> lock(detail::sink_mutex());
+    id_ = detail::next_sink_id()++;
+    detail::sink_stack().push_back(detail::SinkEntry{id_, std::move(sink)});
+    detail::update_active_flag_locked();
+    engaged_ = true;
+  }
 
   ScopedTelemetrySink(const ScopedTelemetrySink&) = delete;
   ScopedTelemetrySink& operator=(const ScopedTelemetrySink&) = delete;
 
   ScopedTelemetrySink(ScopedTelemetrySink&& other) noexcept
-      : previous_(std::move(other.previous_)),
+      : id_(std::exchange(other.id_, 0)),
         engaged_(std::exchange(other.engaged_, false)) {}
 
   ScopedTelemetrySink& operator=(ScopedTelemetrySink&&) = delete;
 
   ~ScopedTelemetrySink() {
-    if (engaged_) {
-      (void)exchange_sink(std::move(previous_));
+    if (!engaged_) return;
+    std::lock_guard<std::mutex> lock(detail::sink_mutex());
+    auto& stack = detail::sink_stack();
+    for (auto it = stack.end(); it != stack.begin();) {
+      --it;
+      if (it->id == id_) {
+        stack.erase(it);
+        break;
+      }
     }
+    detail::update_active_flag_locked();
   }
 
  private:
-  std::shared_ptr<TelemetrySink> previous_;
+  std::uint64_t id_{0};
   bool engaged_{false};
 };
 

@@ -1,6 +1,7 @@
 #include <omp.h>
 
 #include <array>
+#include <charconv>
 #include <chrono>
 #include <cstdint>
 #include <filesystem>
@@ -10,6 +11,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <system_error>
 
 #include "flip/simulation.hpp"
 #include "sim/log.hpp"
@@ -23,11 +25,16 @@ int main(int argc, char **argv) {
   for (int i = 1; i < argc; ++i) {
     const std::string_view arg(argv[i]);
     if (arg == "--frames" && i + 1 < argc) {
-      max_frames = std::stoi(argv[++i]);
-      if (max_frames <= 0) {
-        FLOWSPAN_LOG_ERROR("--frames must be positive");
+      const std::string_view frames_arg(argv[++i]);
+      int parsed = 0;
+      const auto [ptr, ec] = std::from_chars(
+          frames_arg.data(), frames_arg.data() + frames_arg.size(), parsed);
+      if (ec != std::errc{} || ptr != frames_arg.data() + frames_arg.size() ||
+          parsed <= 0) {
+        FLOWSPAN_LOG_ERROR("--frames must be a positive integer");
         return 2;
       }
+      max_frames = parsed;
     } else if (arg == "--telemetry" && i + 1 < argc) {
       telemetry_path = std::filesystem::path(argv[++i]);
     } else if (arg == "--log-level" && i + 1 < argc) {
@@ -47,8 +54,20 @@ int main(int argc, char **argv) {
 
   std::optional<sim::telemetry::ScopedTelemetrySink> telemetry_guard;
   if (telemetry_path) {
-    telemetry_guard.emplace(
-        std::make_shared<sim::telemetry::JsonlTelemetrySink>(*telemetry_path));
+#if FLOWSPAN_ENABLE_TELEMETRY
+    try {
+      telemetry_guard.emplace(
+          std::make_shared<sim::telemetry::JsonlTelemetrySink>(
+              *telemetry_path));
+    } catch (const std::exception &ex) {
+      FLOWSPAN_LOG_ERROR("{}", ex.what());
+      return 2;
+    }
+#else
+    FLOWSPAN_LOG_ERROR(
+        "--telemetry requested, but this build has telemetry disabled");
+    return 2;
+#endif
   }
 
   const auto cfg = sim::SceneConfig::default_dam_break();
@@ -78,7 +97,11 @@ int main(int argc, char **argv) {
   double time_s = 0.0;
   const auto start = std::chrono::steady_clock::now();
   for (int frame = 0; frame < total_frames; ++frame) {
-    const auto frame_start = std::chrono::steady_clock::now();
+    std::chrono::steady_clock::time_point frame_start{};
+    const bool telemetry_active = sim::telemetry::is_active();
+    if (telemetry_active) {
+      frame_start = std::chrono::steady_clock::now();
+    }
     const auto plan = coordinator.plan_window(time_s, cfg.frame_dt_s, {{}});
     const auto &water = plan.participants.front();
     for (int step = 0; step < water.substeps; ++step)
@@ -86,7 +109,8 @@ int main(int argc, char **argv) {
     time_s = plan.window.end_seconds;
     FLOWSPAN_TELEMETRY_EMIT("headless_frame", [&] {
       const std::chrono::duration<double, std::milli> frame_ms =
-          std::chrono::steady_clock::now() - frame_start;
+          telemetry_active ? (std::chrono::steady_clock::now() - frame_start)
+                           : std::chrono::steady_clock::duration::zero();
       return std::array<sim::telemetry::MetricField, 4>{{
           {"frame", static_cast<std::int64_t>(frame)},
           {"sim_time_s", time_s},
