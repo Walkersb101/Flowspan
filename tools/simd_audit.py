@@ -105,15 +105,23 @@ def main() -> int:
     header = f"{'Hot Kernel':<34} {'ZMM':>5} {'YMM':>6} {'PackedFP':>9} {'ScalarFP':>9} {'FMA':>6} {'Packed%':>8}"
     print(header)
     print("-" * len(header))
+    found = 0
     for label, rel_obj, pattern in HOT_TARGETS:
         s = analyze_object(build_dir / rel_obj, pattern)
         if s.get("missing"):
             print(f"{label:<34}  (object not built: {rel_obj})")
             continue
+        found += 1
         fp_total = s["packed_fp"] + s["scalar_fp"]
         pct = (100.0 * s["packed_fp"] / fp_total) if fp_total else 0.0
         flag = "  <-- SCALAR" if fp_total > 20 and pct < 15.0 else ""
         print(f"{label:<34} {s['zmm']:>5} {s['ymm']:>6} {s['packed_fp']:>9} {s['scalar_fp']:>9} {s['fma']:>6} {pct:>7.1f}%{flag}")
+    if found == 0:
+        print(
+            f"Error: none of the target object files were found in {build_dir}",
+            file=sys.stderr,
+        )
+        return 1
     return 0
 
 
