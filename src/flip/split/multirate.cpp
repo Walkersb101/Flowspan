@@ -5,6 +5,7 @@
 #include <numeric>
 #include <utility>
 
+#include "../step_stages.hpp"
 #include "flip/timestep_blend.hpp"
 #include "geometry.hpp"
 #include "halo.hpp"
@@ -139,9 +140,7 @@ void MultirateSimulation::prepare_projection(LocalDomain &local,
   sim.grid.clear();
   sim.scatter_particles(deposits);
   sim.grid.enforce_walls();
-  sim.grid.previous.u.values = sim.grid.velocity.u.values;
-  sim.grid.previous.v.values = sim.grid.velocity.v.values;
-  sim.grid.previous.w.values = sim.grid.velocity.w.values;
+  save_pre_force_velocity(sim.grid);
 }
 
 MultirateWindowResult MultirateSimulation::advance(double duration_seconds,

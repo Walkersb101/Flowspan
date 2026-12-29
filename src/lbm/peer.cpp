@@ -245,12 +245,9 @@ void LbmPeer::step(std::array<double, 3> body_accel_ms2) {
           const std::size_t n_idx = index(ni, nj, nk);
           if (states_[n_idx] == CellState::solid) {
             const std::size_t q_opp = d3q19_opposite[q];
-            const double c_dot_uw = d3q19_c[q][0] * wall_ux_[n_idx] +
-                                    d3q19_c[q][1] * wall_uy_[n_idx] +
-                                    d3q19_c[q][2] * wall_uz_[n_idx];
-            f_next_[q_opp * n + idx] =
-                f_post[q] - detail::moving_wall_factor * d3q19_w[q] * rho *
-                                inv_cs_squared * c_dot_uw;
+            f_next_[q_opp * n + idx] = detail::reflect_wall_population(
+                q, f_post[q], rho, wall_ux_[n_idx], wall_uy_[n_idx],
+                wall_uz_[n_idx]);
           } else {
             f_next_[q * n + n_idx] = f_post[q];
           }

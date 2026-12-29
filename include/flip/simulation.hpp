@@ -44,9 +44,10 @@ struct MacGrid {
       std::vector<CellType>(pressure.values.size(), CellType::air);
   void clear();
   void enforce_walls();
-  // Deposited-mass free-surface pressure projection using the face weights
-  // from deposition on the current particle positions.
-  void project(float dt);
+  // Free-surface pressure projection. FLIP uses deposited face weights; APIC
+  // uses uniform liquid density so uneven marker support does not create
+  // hydrostatic drift.
+  void project(float dt, TransferMode transfer = TransferMode::flip);
   // Pressure projection for a fully wetted chamber; positions in x are
   // reconstructed from the prescribed piston and outlet for this step.
   PistonProjectionResult project(double dt, const PistonBoundary &boundary,

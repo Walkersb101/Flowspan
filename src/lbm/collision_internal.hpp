@@ -13,7 +13,6 @@ namespace lbm::detail {
 inline constexpr double min_relaxation_time = 0.5;
 inline constexpr double half = 0.5;
 inline constexpr double two = 2.0;
-inline constexpr double moving_wall_factor = two;
 inline constexpr double spacing_match_tolerance = 1e-6;
 // Smagorinsky closure constant: 4 * (1/cs^2)^2 * (1/2) = 18 in
 // tau_eff = (tau_0 + sqrt(tau_0^2 + 18 C_s^2 Q / rho)) / 2.
@@ -42,6 +41,15 @@ inline int wrap_index(int coord, int size) {
   if (coord < 0) return coord + size;
   if (coord >= size) return coord - size;
   return coord;
+}
+
+// Halfway bounce-back for the population incident on a moving wall.
+inline double reflect_wall_population(std::size_t q, double incident,
+                                      double rho, double wall_ux,
+                                      double wall_uy, double wall_uz) {
+  const auto [cx, cy, cz] = d3q19_c[q];
+  const double wall_dot = cx * wall_ux + cy * wall_uy + cz * wall_uz;
+  return incident - two * d3q19_w[q] * rho * inv_cs_squared * wall_dot;
 }
 
 // Effective symmetric relaxation time with Smagorinsky eddy viscosity

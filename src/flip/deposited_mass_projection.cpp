@@ -42,7 +42,8 @@ double ghost_fluid_theta(float phi_fluid, float phi_air) {
 
 bool project_deposited_mass(
     MacGrid &grid, float dt, int begin, int end, double reference_mass,
-    bool warm_start, std::span<const BoundaryPressureBC> boundary_pressures) {
+    bool warm_start, std::span<const BoundaryPressureBC> boundary_pressures,
+    PressureDensity density) {
   assert(dt > 0 && std::isfinite(dt));
   assert(begin >= 0 && begin < end && end <= grid.cells.nx);
   assert(reference_mass > 0 && std::isfinite(reference_mass));
@@ -54,8 +55,10 @@ bool project_deposited_mass(
   const auto &phi = grid.phi.values;
   const auto &cell_types = grid.cell_types;
   const int nx = cells.nx, ny = cells.ny, nz = cells.nz, plane = nx * ny;
-  const auto inverse_mass = [](float deposited) {
-    return 1.0 / projection_face_mass(deposited);
+  const auto inverse_mass = [density](float deposited) {
+    return density == PressureDensity::uniform
+               ? 1.0
+               : 1.0 / projection_face_mass(deposited);
   };
   const double h = cells.spacing;
   const auto divergence_at = [&](int i, int j, int k) {
@@ -146,9 +149,11 @@ bool project_deposited_mass(
           // gradient update use the exact center-to-sample distance.
           const double distance_scale =
               h / dirichlet[cell_idx][face].distance_m;
-          coefficients[face] =
-              distance_scale /
-              std::max(double(face_weights[face]), reference_mass);
+          const double face_mass =
+              density == PressureDensity::uniform
+                  ? 1.0
+                  : std::max(double(face_weights[face]), reference_mass);
+          coefficients[face] = distance_scale / face_mass;
           rhs_value += coefficients[face] * dirichlet[cell_idx][face].q_ext;
         }
         equation.neighbor[face] = sentinel;
@@ -269,18 +274,22 @@ bool project_deposited_mass(
   return true;
 }
 
-void MacGrid::project(float dt) {
+void MacGrid::project(float dt, TransferMode transfer) {
   if (!(dt > 0 && std::isfinite(dt)))
     throw std::invalid_argument("Time step must be finite and positive");
   enforce_walls();
-  // Deposited weight in marker-mass units per occupied cell.
-  const auto wet = std::ranges::count(cell_types, CellType::fluid);
-  const double deposited =
-      std::accumulate(weight.u.values.begin(), weight.u.values.end(), 0.);
-  const double reference_mass = deposited > 0 && wet ? deposited / wet : 1.;
-  if (!project_deposited_mass(*this, dt, 0, cells.nx, reference_mass))
-    throw std::runtime_error(
-        "Deposited-mass pressure projection did not converge");
+  const auto density = pressure_density(transfer);
+  const double reference_mass = [&] {
+    if (density == PressureDensity::uniform) return 1.0;
+    // Deposited weight in marker-mass units per occupied cell.
+    const auto wet = std::ranges::count(cell_types, CellType::fluid);
+    const double deposited =
+        std::accumulate(weight.u.values.begin(), weight.u.values.end(), 0.);
+    return deposited > 0 && wet ? deposited / wet : 1.;
+  }();
+  if (!project_deposited_mass(*this, dt, 0, cells.nx, reference_mass, false, {},
+                              density))
+    throw std::runtime_error("Pressure projection did not converge");
 }
 
 }  // namespace flip

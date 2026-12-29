@@ -420,3 +420,60 @@ TEST_CASE("Non-zero 3D Lattice3D origin works identically for FLIP and APIC",
     }
   }
 }
+
+TEST_CASE("APIC hydrostatic rest is independent of unequal marker support",
+          "[flip][apic]") {
+  constexpr float spacing = 0.5f;
+  constexpr float dt = 0.025f;
+  constexpr int steps = 40;
+  constexpr float speed_limit = 1e-4f;
+  flip::Simulation water(sim::Lattice3D(4, 4, 4, spacing));
+  water.transfer_mode = flip::TransferMode::apic;
+  flip::Scenario pool;
+  pool.origin = {0, 0, 0};
+  pool.size = {2, spacing, 2};
+  pool.samples = {8, 2, 8};
+  pool.velocity = {};
+  water.reset(pool);
+
+  // Double the marker support on the left without changing the geometry,
+  // initial velocity, or physical density of the flat water column.
+  auto &p = water.particles;
+  const auto initial_count = p.size();
+  for (std::size_t i = 0; i < initial_count; ++i) {
+    if (p.x[i] >= 1.0f) continue;
+    const auto position = std::array{p.x[i], p.y[i], p.z[i]};
+    const auto next = p.size();
+    p.resize(next + 1);
+    p.x[next] = position[0];
+    p.y[next] = position[1];
+    p.z[next] = position[2];
+  }
+  for (int step = 0; step < steps; ++step) {
+    water.step(dt);
+    REQUIRE(water.diagnostics().max_speed < speed_limit);
+  }
+}
+
+TEST_CASE("APIC pressure resolves different subcell surface elevations",
+          "[flip][apic]") {
+  const sim::Lattice3D lattice{2, 2, 1, 1.0f};
+  flip::MacGrid grid(lattice);
+  constexpr float left_fraction = 0.6f;
+  constexpr float right_fraction = 0.4f;
+  grid.cell_types[lattice.index(0, 0, 0)] = flip::CellType::fluid;
+  grid.cell_types[lattice.index(1, 0, 0)] = flip::CellType::fluid;
+  grid.phi(0, 0, 0) = -left_fraction;
+  grid.phi(0, 1, 0) = 1 - left_fraction;
+  grid.phi(1, 0, 0) = -right_fraction;
+  grid.phi(1, 1, 0) = 1 - right_fraction;
+  constexpr float dt = 0.0125f;
+  const float gravity_impulse = -flip::earth_gravity_ms2[1] * dt;
+  grid.velocity.v(0, 1, 0) = -gravity_impulse;
+  grid.velocity.v(1, 1, 0) = -gravity_impulse;
+  grid.project(dt, flip::TransferMode::apic);
+  // Eliminate the two wet-cell pressures from their zero-divergence rows.
+  const float flow = gravity_impulse * (left_fraction - right_fraction) /
+                     (1 + left_fraction + right_fraction);
+  CHECK(grid.velocity.u(1, 0, 0) == Catch::Approx(flow).margin(0.000001));
+}

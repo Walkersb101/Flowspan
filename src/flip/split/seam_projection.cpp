@@ -24,8 +24,8 @@ SeamProjectionResult project_with_seam_velocity(
   const int seam = left || grid.cells.nx == n ? half : halo;
   const int begin = left ? 0 : seam;
   const int end = begin + half;
-  if (n < 8 || n % 2 != 0 || grid.cells.nx < end || grid.cells.nz != n ||
-      grid.cells.spacing != 1.0f / n)
+  if (n < 8 || n % 2 != 0 || grid.cells.nx < end || grid.cells.nx <= seam ||
+      grid.cells.nz != n || grid.cells.spacing != 1.0f / n)
     throw std::invalid_argument("Invalid seam projection grid");
 
   auto &u = grid.velocity.u;
@@ -58,12 +58,25 @@ SeamProjectionResult project_with_seam_velocity(
       const int face = k * n + j;
       result.wet[face] =
           grid.cell_types[grid.cells.index(cell, j, k)] == CellType::fluid;
-      // Each half-cell contributes half of the face resistance. An air
-      // center has zero pressure, with the same half-cell reconstruction.
+      const int neighbor = left ? seam : seam - 1;
+      const auto other = grid.cells.index(neighbor, j, k);
+      const bool other_wet = grid.cell_types[other] == CellType::fluid;
+      double distance_fraction = 1.0;
+      if (result.wet[face] != other_wet) {
+        const float own_phi = grid.phi(cell, j, k);
+        const float other_phi = grid.phi.values[other];
+        distance_fraction = result.wet[face]
+                                ? ghost_fluid_theta(own_phi, other_phi)
+                                : ghost_fluid_theta(other_phi, own_phi);
+      }
+      // Share the total face resistance equally between the two traces.
+      // At a wet-air face, use the same distance to atmospheric pressure
+      // as the unsplit pressure stencil.
       const double mass = projection_face_mass(grid.weight.u(seam, j, k));
       const double jump = (left ? 1. : -1.) *
                           (double(tentative_seam[face]) - seam_velocity[face]) *
-                          (h * mass) / (2 * dt * reference_mass);
+                          (h * distance_fraction * mass) /
+                          (2 * dt * reference_mass);
       result.specific_pressure[face] =
           static_cast<float>(grid.pressure(cell, j, k) + jump);
     }

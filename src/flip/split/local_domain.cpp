@@ -3,6 +3,7 @@
 #include <stdexcept>
 #include <utility>
 
+#include "../step_stages.hpp"
 #include "flip/split.hpp"
 #include "halo.hpp"
 #include "markers.hpp"
@@ -45,9 +46,7 @@ void LocalDomain::step(float dt, Exchange &transport) {
   exchange_masks(grid, is_left, exchange);
   grid.enforce_walls();
   exchange_velocity(grid, is_left, exchange);
-  grid.previous.u.values = grid.velocity.u.values;
-  grid.previous.v.values = grid.velocity.v.values;
-  grid.previous.w.values = grid.velocity.w.values;
+  save_pre_force_velocity(grid);
   simulation.apply_gravity(dt);
   grid.enforce_walls();
   exchange_velocity(grid, is_left, exchange);

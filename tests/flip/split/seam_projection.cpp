@@ -105,6 +105,16 @@ TEST_CASE("Seam projection requires valid seam data", "[split][multirate]") {
                   std::invalid_argument);
 }
 
+TEST_CASE("Seam projection requires a neighbor column before setting flux",
+          "[split][multirate]") {
+  flip::MacGrid grid(sim::Lattice3D{half, n, n, h});
+  std::array<float, n * n> seam{};
+  seam[0] = 0.25f;
+  CHECK_THROWS_AS(project_with_seam_velocity(grid, true, 0.01f, seam),
+                  std::invalid_argument);
+  CHECK(grid.velocity.u(half, 0, 0) == 0.0f);
+}
+
 TEST_CASE("Seam projection corrects a free surface normal to z",
           "[split][multirate]") {
   flip::MacGrid grid;
@@ -278,5 +288,42 @@ TEST_CASE("Seam projection works at non-default resolutions",
       CHECK(result.wet.size() == std::size_t(res) * res);
       CHECK(result.max_divergence < 5e-5);
     }
+  }
+}
+
+TEST_CASE("Seam pressure matches the unsplit subcell atmospheric interface",
+          "[split][multirate]") {
+  constexpr int j = 7, k = 9;
+  constexpr int face = k * n + j;
+  constexpr float dt = 1.f / 240;
+  constexpr float wet_phi = -0.4f * h;
+  constexpr float air_phi = 0.6f * h;
+  for (bool wet_left : {true, false}) {
+    CAPTURE(wet_left);
+    flip::MacGrid initial;
+    const int wet = wet_left ? half - 1 : half;
+    const int air = wet_left ? half : half - 1;
+    initial.cell_types[initial.cells.index(wet, j, k)] = flip::CellType::fluid;
+    initial.phi(wet, j, k) = wet_phi;
+    initial.phi(air, j, k) = air_phi;
+    initial.weight.u(half, j, k) = 0.01f;
+    initial.velocity.v(wet, j, k) = 0.3f;
+
+    auto global = initial;
+    global.project(dt);
+    REQUIRE(std::abs(global.velocity.u(half, j, k)) > 0.01f);
+    std::array<float, n * n> seam{};
+    seam[face] = global.velocity.u(half, j, k);
+
+    auto left = initial;
+    auto right = initial;
+    const auto a = project_with_seam_velocity(left, true, dt, seam);
+    const auto b = project_with_seam_velocity(right, false, dt, seam);
+    REQUIRE(a.converged);
+    REQUIRE(b.converged);
+    CHECK(a.wet[face] == wet_left);
+    CHECK(b.wet[face] == !wet_left);
+    CHECK(std::abs(a.specific_pressure[face] - b.specific_pressure[face]) <
+          1e-5f);
   }
 }

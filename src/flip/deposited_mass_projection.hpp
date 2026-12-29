@@ -6,6 +6,13 @@
 
 namespace flip {
 
+enum class PressureDensity { deposited, uniform };
+
+constexpr PressureDensity pressure_density(TransferMode transfer) {
+  return transfer == TransferMode::apic ? PressureDensity::uniform
+                                        : PressureDensity::deposited;
+}
+
 inline constexpr double projection_tolerance = 2.5e-5;
 inline constexpr int projection_max_iterations = 2048;
 inline constexpr double ghost_fluid_theta_min = 0.1;
@@ -29,7 +36,8 @@ struct BoundaryPressureBC {
 bool project_deposited_mass(
     MacGrid &grid, float dt, int begin, int end, double reference_mass,
     bool warm_start = false,
-    std::span<const BoundaryPressureBC> boundary_pressures = {});
+    std::span<const BoundaryPressureBC> boundary_pressures = {},
+    PressureDensity density = PressureDensity::deposited);
 double projection_face_mass(float deposited_weight);
 double ghost_fluid_theta(float phi_fluid, float phi_air);
 

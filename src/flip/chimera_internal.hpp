@@ -11,6 +11,7 @@
 #include "flip/chimera.hpp"
 #include "flip/vorticity.hpp"
 #include "sim/sampling.hpp"
+#include "step_stages.hpp"
 
 namespace flip::chimera_detail {
 
@@ -280,9 +281,7 @@ inline void run_chimera_substep(
 
   // 1. Particle-to-grid transfer in local frame + snapshot pre-force velocity.
   sim.transfer_particles_to_grid();
-  grid.previous.u.values = grid.velocity.u.values;
-  grid.previous.v.values = grid.velocity.v.values;
-  grid.previous.w.values = grid.velocity.w.values;
+  save_pre_force_velocity(grid);
 
   // 2. Apply world gravity rotated into this domain's local frame.
   const auto g_local =
@@ -336,11 +335,12 @@ inline void run_chimera_substep(
                                    fringe_pressure[f],
                                    face.pressure_distance_m});
     }
-    const double ref_mass = mean_wet_mass(grid);
+    const auto density = pressure_density(sim.transfer_mode);
+    const double ref_mass =
+        density == PressureDensity::uniform ? 1.0 : mean_wet_mass(grid);
     if (!project_deposited_mass(grid, dt, 0, nx, ref_mass, warm_start,
-                                dirichlet_scratch))
-      throw std::runtime_error(
-          "Chimera deposited-mass pressure projection did not converge");
+                                dirichlet_scratch, density))
+      throw std::runtime_error("Chimera pressure projection did not converge");
   }
 
   // 6. Grid-to-particle transfer and RK4 advection.

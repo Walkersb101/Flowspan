@@ -13,6 +13,7 @@
 #include "flip/parallel.hpp"
 #include "flip/vorticity.hpp"
 #include "sim/sampling.hpp"
+#include "step_stages.hpp"
 
 namespace flip {
 namespace {
@@ -46,6 +47,12 @@ sim::Lattice3D unit_cube_lattice(int resolution) {
 }
 
 }  // namespace
+
+void save_pre_force_velocity(MacGrid &grid) {
+  grid.previous.u.values = grid.velocity.u.values;
+  grid.previous.v.values = grid.velocity.v.values;
+  grid.previous.w.values = grid.velocity.w.values;
+}
 
 MacGrid::MacGrid(int resolution) : MacGrid(unit_cube_lattice(resolution)) {}
 
@@ -131,9 +138,7 @@ void Simulation::step(float dt) {
   grid.enforce_walls();
   // Every face sampled by a marker has a deposited weight at that marker's
   // unchanged position. Omitting extrapolation preserves transfer adjointness.
-  grid.previous.u.values = grid.velocity.u.values;
-  grid.previous.v.values = grid.velocity.v.values;
-  grid.previous.w.values = grid.velocity.w.values;
+  save_pre_force_velocity(grid);
   timings.particle_to_grid_ms = (omp_get_wtime() - start) * 1000;
 
   start = omp_get_wtime();
@@ -143,7 +148,7 @@ void Simulation::step(float dt) {
   timings.gravity_ms = (omp_get_wtime() - start) * 1000;
 
   start = omp_get_wtime();
-  grid.project(dt);
+  grid.project(dt, transfer_mode);
   timings.projection_ms = (omp_get_wtime() - start) * 1000;
 
   start = omp_get_wtime();
