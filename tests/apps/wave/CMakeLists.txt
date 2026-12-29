@@ -30,3 +30,8 @@ add_test(NAME multirate_wave_reference COMMAND flip_multirate_wave --reference r
 set_tests_properties(multirate_wave_reference PROPERTIES
     ENVIRONMENT "OMP_NUM_THREADS=1"
     TIMEOUT 30)
+
+add_test(NAME coupling_survey_test
+    COMMAND python3 -m unittest tests/apps/wave/test_coupling_survey.py
+    WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}")
+set_tests_properties(coupling_survey_test PROPERTIES TIMEOUT 30)
