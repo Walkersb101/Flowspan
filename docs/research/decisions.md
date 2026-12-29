@@ -2,6 +2,8 @@
 
 These recommendations address a C++23 workstation engine with headless simulation and Blender authoring. Each linked investigation includes a build-or-adopt assessment, assumptions, sources and a proposed test. Effort estimates overlap and describe the scope in each record. They are unsuitable for summing into a project schedule.
 
+> **Status note:** These R01–R55 records are historical source-based assessments. Where later work diverged (for example, adopting TOML scene configs or introducing LBM/SPH/Spray/Ocean targets), treat [AGENTS.md](../../AGENTS.md) and the [coupling roadmap](coupling-roadmap.md) as the authoritative statement of current ethos, solver boundaries, and engineering guardrails.
+
 ## Decisions by investigation
 
 ### Architecture and coupling

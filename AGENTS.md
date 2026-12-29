@@ -1,179 +1,203 @@
 # Flowspan engineering rules
 
-## 1. Keep the code close to the math
+## 0. Project ethos
 
-Mathematical clarity and simplicity come first. Write the solver so a reader
-can trace each implementation step back to the equation or numerical method.
+Flowspan is a **composable fluid-coupling engine**, not a bespoke CFD research
+sandbox. Keep every change aligned with four core principles:
+
+1. **Coupling engine first.** Each solver owns its equations, internal state,
+   and clock. Coupling owns explicit physical exchanges (SI units, signs, and
+   mass/momentum/work accounting). Synchronization owns time windows, trial
+   state, and rollback/replay. MPI is pure transport. Applications and host
+   tools (such as Blender) assemble solvers.
+2. **One authoritative solver per contract — standard methods first.**
+   Prefer well-established, published numerical methods over custom inventions.
+   Strengthen the shared solver instead of forking scene-specific paths.
+3. **One verified milestone at a time.** Prove isolated reference cases (rest,
+   manufactured fields, conservation, refinement) before adding new solvers,
+   scenes, or optimizations.
+4. **Code close to the math.** Favor straightforward loops, plain standard
+   containers, and explicit data ownership. Optimize only after numerical
+   correctness is established and profiling proves a real bottleneck.
+
+## 1. Check the solver boundary before editing
+
+Read this file and any `AGENTS.md` files governing the paths you will touch.
+For changes to a numerical method, physical quantity, coupling, or public
+interface, identify four things in the initial work update or plan:
+
+1. The solver or component that owns the behavior.
+2. The existing implementation and entry points that can be reused.
+3. The affected modes and callers, including local, multirate, nested,
+   rotated, and MPI paths where applicable.
+4. The failing case or other evidence that motivates the change, and the
+   tests that will verify it through the supported entry points.
+
+Give delegated implementers and reviewers these same checks. Before handing
+back, compare the actual changes against the affected callers. Call out any
+new public entry point or numerical path, why it is needed, and which callers
+and tests exercise it. For behavior-preserving consolidation, check stage
+order, accepted state, and replay as well as the numerical outputs.
+
+## 2. Keep solvers reusable and composable
+
+The current solver contracts are **LBM, FLIP, Spray, and SPH** (with **FFT
+Spectral Ocean** planned in [docs/TODO.md](docs/TODO.md)). Each has
+one authoritative implementation of its equations and a clear public stepping
+contract. This list can grow when a new component owns a distinct physical or
+numerical responsibility. A scene, backend, boundary condition, grid layout,
+or transport alone is insufficient reason to add a solver.
+
+Applications assemble solvers. Keep scene setup, CLI parsing, presentation,
+export, and benchmark reporting in applications. Keep geometry and numerical
+primitives independent of solvers. Synchronization owns time windows, protocol,
+and acceptance. MPI transports data without owning fluid equations. Solvers
+own their equations, internal state, and boundary data. Coupling code owns
+the exchange between them, with explicit units, sign conventions, and state
+ownership. Account for mass, momentum, or work when the exchange carries it.
+
+Keep shared equations and numerical stages in one place when their units,
+assumptions, and numerical order agree. Let drivers supply boundary data and
+schedule shared stages. Preserve legitimate ordering and ownership differences
+during consolidation. A change to a general feature, such as gravity, time
+synchronization, diagnostics, scene configuration, or viewer controls, must
+reach every applicable caller through the same contract.
+
+### Reliability before specialization
+
+Strengthen the shared solver before adding a specialization or override.
+Accept a measured runtime cost, even twice the cost or more, when increased
+resolution, smaller internal timesteps, additional solver work, or stronger
+checks are needed for reliable results. Benchmark the cost and verify the
+improvement against an independent reference. Optimize the verified method
+after its accuracy and stability are established.
+
+Solver blocks should be safe to compose in Blender and other host applications.
+Check the full supported control range, including interacting extremes and
+coupled boundaries. Substep or refine within configured resource limits when
+needed. If a request cannot meet the solver's validity or resource limits,
+report the cause before publishing an invalid step. Preserve accepted state
+on rejection and make clear what the caller can adjust.
+
+### Standard-method-first gate and research probe budget
+
+Before prototyping any custom numerical discretization—and especially before
+adding new persistent particle or cell state—compare Flowspan's exact stage
+sequence against 1–2 published methods or reference implementations (for
+example, Bridson, Jiang et al. APIC, MantaFlow, or Enright PLS). Do not
+implement or pursue a novel, unpublished numerical method without explicit
+user approval after presenting that literature comparison.
+
+Cap autonomous numerical probes on an open defect at **two iterations**. If
+two focused probes do not resolve the defect via a clear bug fix or a missing
+standard textbook stage, stop, report the measured evidence, and escalate
+concrete options to the user instead of spiraling through further prototypes.
+
+### Clean branches and decoupled targets
+
+Keep one active track per branch. Do not mix structural consolidation,
+speculative storage/performance rewrites, new scene pipelines, and open
+numerical research in the same branch or uncommitted tree. Keep coupling
+CMake targets decoupled so consumers link only the solvers they use, and do
+not punch scene-specific overloads into core solver stepping contracts.
+
+### Experiments and fixes
+
+Keep numerical probes and generated artifacts under `build/`. Put a durable
+manufactured case or benchmark in its matching test or app. A diagnostic may
+compare alternative methods. Promoting one to a public solver path requires a
+defined owner, supported scope, and verification through the callers it will
+serve. Explain any proposed permanent parallel path and discuss it before
+exposing a new solver contract.
+
+Fix defects in the shared implementation where they occur. A successful
+experiment supports its own result. Close the original defect only after its
+regression passes through the production path that failed. Preserve research
+evidence and remove superseded implementations after checking their callers.
+
+### Layout
+
+Keep public contracts small in `include/<component>`, implementation in
+`src/<component>`, entry points and private app helpers in `apps/<app>`, and
+tests in the matching `tests/<component>` or `tests/apps/<app>`. Keep related
+entry points together when they run the same workload through different
+transports. Register files with their component's CMake target. Keep optional
+dependencies optional and check reusable components independently of them.
+
+Use the README as a short component map. Put workflows in `docs/guides/`,
+implemented methods in `docs/methods/`, plans and investigations in
+`docs/research/`, and measured results in `docs/verification/`. Update the
+map or documentation index when boundaries or pages change. Use a separate
+subdirectory of `build/` per configuration or benchmark variant. Remove stale
+generated trees when replacing them.
+
+## 3. Keep the code close to the math
+
 Use names that identify physical quantities and numerical stages. Define
-physical, geometric, and solver-tuning thresholds as named `constexpr`
-constants with clear context rather than scattering magic numbers in code. Keep
-roadmap milestone labels (such as F1 or F2) in planning documents, never in
-source filenames, symbols, error messages, or test tags. Document units, grid
-locations, sign conventions, and boundary conditions where they matter.
+physical, geometric, and tuning thresholds as named `constexpr` constants.
+Document units, grid locations, signs, and boundary conditions where they
+matter. Keep roadmap milestone labels in planning documents.
 
-Prefer significantly more readable code that the compiler can optimize. Use
-straightforward loops and data layouts. Inspect compiler reports and benchmark
-real workloads when performance matters. Hand-optimize a loop only when profiling
-identifies it as a bottleneck and measurements show a meaningful benefit that
-justifies the extra complexity. Document any assumptions the optimization relies on.
+Prefer straightforward loops, data layouts, standard containers, and RAII.
+Validate inputs at entry points and assert internal assumptions. Document what
+each stage reads, writes, and invalidates, and when cached data is rebuilt.
+Make parallel ownership, barriers, and reductions explicit. Preserve
+deterministic accumulation where the solver relies on it. If accumulation order
+changes, measure its numerical effects across thread counts.
 
-## 2. Treat modularity and reuse as design priorities
+Hand-optimize only after profiling identifies a bottleneck and representative
+measurements justify the complexity. Document the assumptions behind an
+optimization. Use the native Release build for local SIMD measurements and
+inspect generated instructions when a speedup depends on vectorization.
+Validate changes to floating-point precision, math flags, or convergence
+criteria as numerical changes. Keep portable builds working.
 
-Plan for a large codebase. Before adding code, identify its owner, callers,
-dependencies, and the existing implementation that can be reused. Keep shared
-math in one place when its units, assumptions and numerical order agree.
-Extract a reusable component when responsibilities diverge or callers need
-the same behavior. Avoid speculative interfaces and duplicated solver logic.
+## 4. Verify numerical behavior and report evidence
 
-Do not build general capabilities as isolated one-task islands. When adding or
-changing a general world-space, physical, or synchronization feature (such as
-gravity, time synchronization, stability diagnostics, scene configuration, or
-viewer controls), wire it into all applicable solvers, modes, and callers so
-every path benefits from the same contract — never hardcode a one-off copy in a
-single scene or leave existing modes silently ignoring the new control.
+Reproduce numerical defects on a focused case. Record the hypothesis,
+reference, and measured error before changing the method. Test against an
+independent expected result, such as hand-computed transfer weights or a
+manufactured pressure or velocity field. Give each reproduced defect a
+regression that would catch it in the supported path.
 
-Keep dependencies pointing inward. Geometry and numerical primitives stay
-independent of solvers. Synchronization owns time, protocol and acceptance.
-FLIP owns fluid equations, marker ownership and boundary data. MPI transports
-messages without knowing the fluid model. Applications assemble components
-and own presentation, command-line parsing and benchmark reporting.
+A new solver or coupling method needs a physical energy or speed bound over
+enough steps to reveal growth and a hydrostatic rest check at every relevant
+interface or overlap. Finiteness, divergence, and process exit status alone
+are insufficient. Under refinement, compare against stated bounds and check
+that uncertainty in a numerical reference is smaller than the change being
+judged. Keep the milestone open while material errors remain unexplained,
+exceed tolerance, or worsen under refinement without a supported explanation.
 
-Keep public contracts small in `include/<component>`, implementation details
-in `src/<component>`, executable entry points in `apps`, and matching tests in
-`tests/<component>`. Register files in the component's CMake target. Keep
-optional dependencies optional. Update the README component map when a
-boundary changes. Check that a reusable component can build and be tested
-independently of its optional callers.
+Benchmark representative workloads for enough steps to capture their
+evolution. Use kernel benchmarks to isolate costs and full simulations to
+verify timestep improvements. Match initial conditions, grid and particle
+counts, solver settings, accuracy targets, timestep, step count, build flags,
+hardware, and threads. Record the revision, commands, and seeds. Report
+accuracy alongside performance and disclose differences. When practical,
+alternate baseline and candidate runs and give median and spread. Use a
+controlled runner for hard timing limits.
 
-Give each application its own directory under `apps/`, with its entry point,
-private helpers and CMake file. Keep related entry points together when they
-run the same workload through different transports. Put their tests in the
-matching directory under `tests/apps/`. Name private files so their owner and
-purpose are easy to find. Keep the README a short map of where to work and put
-detailed workflows in `docs/guides/`. Document implemented numerical methods
-in `docs/methods/`, plans and investigations in `docs/research/`, and measured
-results in `docs/verification/`. Use descriptive filenames and update the
-documentation index when adding or moving a page.
+Check the component in isolation and its normal entry points in integration.
+Review base-path tests when changing a specialized path. Cover relevant
+boundary behavior, invalid inputs, exceptions, rejected steps, partial
+exchanges, retries, replay, and concurrency. Give peer tests timeouts and
+exercise real transports alongside controlled fault injection.
 
-Own the codebase. Restructure components whenever the current layout obscures
-responsibilities or makes the code hard to find, read, test or extend. Remove
-obsolete code once you have checked its callers and confirmed it serves no
-supported behavior. Git history already records removed code. Explain
-consequential structural changes and verify the behavior callers rely on.
+## 5. Required tools and reporting
 
-Keep generated outputs under one ignored top-level directory, `build/`.
-Use a subdirectory per CMake configuration or benchmark variant. Remove stale
-generated build trees when replacing them.
-
-## 3. Use the appropriate model for the work
-
-Use Sol for the main implementation work. Use the lowest-capability available
-model that can reliably complete the testing task. Match the model to the
-verification required, including numerical checks and benchmark interpretation
-when those are part of the task.
-
-## 4. Benchmark realistic simulations and guard accuracy
-
-Benchmark representative simulations over enough timesteps to capture their
-behavior as they evolve. Use isolated kernel benchmarks to diagnose costs and
-full simulation runs to validate timestep improvements.
-
-Compare like for like. Match the starting conditions, particle count, grid
-resolution, timestep, solver settings and accuracy targets, step count, build
-flags, hardware, and thread configuration. When practical, alternate
-baseline and candidate runs in the same session and report the median and
-spread. Record the setup and disclose any differences that affect comparison.
-
-Use representative benchmark cases to check for both runtime and numerical
-regressions. Define suitable tolerances for the case, such as post-projection
-divergence or error against a reference solution. Check boundary behavior and
-thread consistency where they matter. Report performance and accuracy together
-so a change in solver behavior is visible alongside any speedup.
-
-Record the revision, exact command, and any random seed needed to reproduce a
-benchmark. Keep a regression case for each workload that matters to the project.
-Use a controlled runner for hard timing thresholds and account for run-to-run
-variation when setting them.
-
-### Complete milestones only after controlling numerical error
-
-Investigate unexpected numerical errors as they emerge. Reproduce the
-behavior on a focused case and record the hypothesis, matched reference,
-and measured error before changing the method. Fix regressions at their
-source and add a check that would catch a recurrence. Judge error against
-a stated tolerance and check the trend under refinement when convergence
-is an acceptance criterion. When the reference is numerical, check
-that its uncertainty is smaller than the error change being judged.
-
-A numerical milestone is complete only when its material errors are
-understood and controlled on the relevant cases. A solver can finish a
-run and still fail its numerical acceptance criteria. Keep the milestone
-open when an error is unexplained, exceeds its tolerance, or worsens under
-refinement without a supported explanation. Record the evidence and the
-remaining investigation before advancing the roadmap.
-
-## 5. Make invariants and parallel ownership explicit
-
-Use standard C++ containers and RAII for owning resources. Validate inputs at
-entry points and use assertions for internal assumptions such as valid MAC-grid
-indices. Record what each solver stage reads, writes, and invalidates. When a
-stage reuses cached data, document when that data must be rebuilt.
-
-Keep shared writes to a minimum. For a parallel loop, make it clear which
-worker owns each output and where a barrier or reduction is required. For
-example, assume that two particles can contribute to the same grid face.
-Preserve deterministic accumulation where the solver relies on it. If the
-order changes, measure the resulting error and check it across thread counts.
-
-## 6. Give numerical changes an independent check
-
-Test a small case with a known answer when changing a numerical method. For
-example, check a transfer against hand-computed face weights or check pressure
-projection against prescribed boundary conditions and a divergence tolerance.
-Keep a focused regression test for a reproduced bug. Use the headless presets
-to verify solver changes through the timestep and include the sanitizer preset
-when changing indexing, storage, or memory ownership.
-
-Every new solver or coupling method must include:
-1. A **physical energy or speed bound** (e.g. total mechanical energy `KE + PE`
-   and `max_speed`) checked over enough steps to expose exponential blow-up.
-2. A **hydrostatic rest** check across the interface or overlap.
-Never rely on finiteness and divergence alone to validate numerical stability.
-
-Keep portable builds working. Use the native Release build for local SIMD
-measurements and verify generated instructions when a speedup depends on
-vectorization. Treat changes to floating-point precision, compiler math flags,
-and convergence criteria as numerical changes and validate them accordingly.
-
-## 7. Use Google C++ formatting
-
-The root `.clang-format` is authoritative. Use the pinned clang-format 19.1.7
-through `uv run tools/format.py` before committing C++ changes. Verify with
-`uv run tools/format.py --check`. Configure editors to use the repository
-style. Do not reformat generated or third-party code. Keep broad formatting
-changes separate from functional changes for review.
-
-## 8. Test behavior and use coverage to identify gaps
-
-Run `uv run tools/coverage.py` for line and branch coverage of project C++,
-including MPI and the viewer. Use uncovered code to guide tests for relevant
-behavior and failure modes. Coverage is diagnostic and has no numeric gate.
-Never remove checks or relax tolerances to raise a coverage score.
-
-Test each component in isolation and its contracts in integration. For a
-defect, reproduce the failing behavior with a regression test before closing
-the fix. When extending or specializing an existing simulation or coupling path
-(such as adding nested refinement, rotated domains, or multi-rank transport),
-review the existing regression tests for the base path and mirror or extend
-them for the new path — never assume base-path tests cover the new branch.
-Cover invalid inputs, exceptions, partial exchanges, rejected steps,
-replay, concurrency and boundaries where relevant. Assert observable outcomes
-with an independent expected result. Give tests involving peers timeouts.
-Exercise real transports alongside controlled fault injection.
-
-Coverage complements the numerical, sanitizer and benchmark requirements above.
-If an environment prevents a check, identify the blocker, affected code and
-remaining verification. Never claim full coverage from a partial build.
+- Use Sol for primary implementation. Choose the lowest-capability model
+  that can reliably perform the required verification.
+- Use the headless presets for solver timestep checks and the sanitizer
+  preset when changing indexing, storage, or memory ownership.
+- Follow the root `.clang-format` and its pinned clang-format 19.1.7.
+  Format C++ with `uv run tools/format.py` before committing and verify with
+  `uv run tools/format.py --check`. Keep broad formatting changes separate
+  from functional changes. Exclude generated and third-party code.
+- Run `uv run tools/coverage.py` for line and branch coverage, including MPI
+  and the viewer. Use gaps to guide relevant tests. Coverage is diagnostic
+  and has no numeric gate. Preserve checks and tolerances regardless of the
+  coverage score. Report incomplete checks with the specific blocker and
+  affected scope. Claim full coverage only after the full check completes.
 
 ## References
 

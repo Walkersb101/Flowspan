@@ -24,9 +24,13 @@
 
 ## Research and planning
 
+- [Active TODO backlog](TODO.md) tracks deferred core solvers, couplings,
+  preserved branches, and next milestones.
 - [Coupling roadmap](research/coupling-roadmap.md) defines the milestones for
   independent fluid simulations.
 - [Research priorities](research/priorities.md) lists supporting investigations.
+- [Solver consolidation](research/solver-consolidation.md) records the
+  solver-ownership consolidation and its close-out.
 - [F2 overlap research](research/f2-overlap-coupling.md) compares numerical
   precedents and proposes tests for the multirate FLIP interface.
 - [Engineering decisions](research/decisions.md) indexes the assessments by
@@ -34,6 +38,8 @@
 
 ## Verification records
 
+- [APIC wave verification](verification/apic-wave.md) records the monolithic
+  APIC hydrostatic fix and open timestep-refinement energy study.
 - [Unsplit reference resolution](verification/reference-resolution.md) isolates
   the FLIP energy amplification observed during the reference sweep.
 

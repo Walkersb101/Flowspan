@@ -1,9 +1,11 @@
 # Flowspan
 
 Flowspan is a C++23 project for coupling independently running fluid
-simulations. It includes a CPU FLIP liquid solver, an interactive particle
-viewer, and a split-tank benchmark that runs in one process or across two MPI
-ranks. OpenMP parallelizes transfers, pressure projection, and particle updates.
+simulations. Each solver owns its equations, state, and clock; coupling owns
+explicit physical exchanges; synchronization owns time windows and replay; MPI
+is pure transport. See [AGENTS.md](AGENTS.md) for the project ethos and
+engineering rules, and [docs/TODO.md](docs/TODO.md) for the active backlog.
+OpenMP parallelizes transfers, pressure projection, and particle updates.
 
 ## Build and run
 
@@ -82,12 +84,13 @@ is a quick timing tool for the demo, not a representative FLIP benchmark.
 | Fixed-step headless runner | [apps/headless](apps/headless) |
 | In-process and MPI wave benchmarks | [apps/wave](apps/wave) · [benchmark guide](docs/guides/wave.md) |
 | Single-domain FLIP equations and step | [include/flip](include/flip) · [src/flip](src/flip) · [solver guide](docs/methods/flip.md) |
+| Spray, mist, and foam transport | [Spray API](include/spray) · [spray tests](tests/spray) |
 | Split-domain FLIP, pressure halos, and marker migration | [split API](include/flip/split.hpp) · [src/flip/split](src/flip/split) |
 | Time windows, acceptance, and peer protocol | [include/sync](include/sync) · [src/sync](src/sync) |
 | MPI message transport | [include/mpi](include/mpi) · [src/mpi](src/mpi) |
 | Lattices, fields, sampling, and particle storage | [include/sim](include/sim) |
 | Component and application tests | [tests](tests) · [tests/apps](tests/apps) |
-| Fluid coupling roadmap and research priorities | [Coupling roadmap](docs/research/coupling-roadmap.md) · [Research priorities](docs/research/priorities.md) |
+| Fluid coupling roadmap and research priorities | [Coupling roadmap](docs/research/coupling-roadmap.md) · [Research priorities](docs/research/priorities.md) · [TODO](docs/TODO.md) |
 | Numerical methods, design decisions, and verification results | [Documentation index](docs/README.md) |
 
 The wave benchmark's [scenario](apps/wave/scenario.hpp) is shared by its
@@ -95,10 +98,12 @@ The wave benchmark's [scenario](apps/wave/scenario.hpp) is shared by its
 [Metrics](apps/wave/metrics.hpp) compares the in-process split tank with
 the unsplit reference. [The plotting script](apps/wave/plot.py) reads its CSV.
 
-Applications assemble solvers and transports. FLIP owns its equations and
-boundary data. Synchronization owns time and peer agreement. MPI implements
-the transport contract and has no FLIP dependency. The split solver currently
-requires equal timesteps. Independent substeps are the next coupling milestone.
+Applications assemble solvers and transports. Solvers own their equations and
+boundary data. Synchronization owns time windows, acceptance, and replay. MPI
+implements the transport contract and has no solver dependency. In-process
+equal-step and multirate split-tank coupling are implemented; see the
+[coupling roadmap](docs/research/coupling-roadmap.md) and
+[TODO](docs/TODO.md) for active milestones.
 
 ## Development conveniences
 
