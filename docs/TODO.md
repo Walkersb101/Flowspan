@@ -11,40 +11,36 @@ active track per branch and follow the project ethos and guardrails in
 Establish trustworthy CI, reproducible numerical acceptance cases, fast agent
 orientation, and clean target boundaries before driving into new solvers.
 
-### P0 — Trustworthy CI & Reproducible Acceptance
-- [ ] Replace the six-suite Catch2 tag matrix in `.github/workflows/ci.yml`
+### P0 — Trustworthy CI & Reproducible Acceptance *(Complete)*
+- [x] Replace the six-suite Catch2 tag matrix in `.github/workflows/ci.yml`
   with complete preset-based CTest runs (`--no-tests=error`) across Headless
-  Debug, Headless Release, Sanitizers, and MPI+Viewer Release (currently 38 of
-  185 Catch2 cases and 9 wave CLI tests are omitted, and `UBSAN_OPTIONS` /
-  `OMP_NUM_THREADS` preset settings are bypassed).
-- [ ] Fix the `gcovr` `SuspiciousHitsError` at `src/lbm/nested.cpp:55` in
-  `tools/coverage.py` (configure `-DFLIP_TEST_OMP_THREADS=1`, use an
-  evidence-based suspicious-hit threshold if legitimate, upload coverage
-  reports/diagnostics as CI artifacts).
-- [ ] Restore the ordinary `flip_packet_study` benchmark and strict
-  packet-bounds acceptance checker on `main` (without the retired
-  closed-column fork) so the open APIC defect is reproducible from a clean
-  checkout.
+  Debug, Headless Release, Sanitizers, and MPI+Viewer Release.
+- [x] Fix the `gcovr` `SuspiciousHitsError` at `src/lbm/nested.cpp:55` in
+  `tools/coverage.py` (configured `-DFLIP_TEST_OMP_THREADS=1`, added
+  `--gcov-ignore-parse-errors=suspicious_hits.warn_once_per_file`, uploaded
+  coverage reports as CI artifacts).
+- [x] Restore the ordinary `flip_packet_study` benchmark and strict
+  packet-bounds acceptance checker (`tools/coupling_survey.py` + unittest) on
+  `main` without the retired closed-column fork.
 
-### P1 — Agent Orientation, Clean Boundaries & Testing Cleanup
-- [ ] Add a compact (~40-line) **Repo Map, CMake Target Graph, and Fast
-  Verification Commands** section to `AGENTS.md` so fresh chats do not rescan
-  the codebase; make the model rule conditional on availability and clarify
-  how the 2-probe budget is recorded.
-- [ ] Complete `README.md` component navigation (add LBM, SPH, coupling,
+### P1 — Agent Orientation, Clean Boundaries & Testing Cleanup *(Complete)*
+- [x] Add a compact (~45-line) **Repo Map, CMake Target Graph, and Fast
+  Verification Commands** section to `AGENTS.md`; make the model rule
+  conditional on availability and clarify operational 2-probe budget tracking.
+- [x] Complete `README.md` component navigation (added LBM, SPH, coupling,
   Chimera, benchmark, waterfall, Blender) and repair broken verification doc
   references.
-- [ ] Add `tools/check.py` wrapping the exact same CMake presets used in CI
+- [x] Add `tools/check.py` wrapping the exact same CMake presets used in CI
   (`default`, `--sanitizers`, `--integration`, `--coverage`, `--full`).
-- [ ] Isolate the piston chamber projection (`include/flip/piston_projection.hpp`,
-  `src/flip/piston_projection.cpp`, `MacGrid::project(dt, PistonBoundary, ...)`)
-  out of the public FLIP API into a verification fixture while preserving the
-  rejected-window/replay tests (`tests/sync/time_window.cpp`) and
-  `docs/verification/piston.md`.
-- [ ] Review and clean up unused/shim headers
-  (`include/sim/interface_quantities.hpp`, `include/sim/time_window.hpp`).
-- [ ] Decouple `src/coupling/CMakeLists.txt` (currently `PUBLIC`-linking all
-  solvers) and add minimal compile/link contract smoke tests per target.
+- [x] Isolate the piston chamber projection (`flip_piston_fixture`) out of the
+  public `flip::MacGrid` API while preserving all piston and rejected-window
+  replay tests (`tests/sync/time_window.cpp`) and `docs/verification/piston.md`.
+- [x] Remove the unused `include/sim/time_window.hpp` forwarding shim (kept
+  `include/sim/interface_quantities.hpp` with its F1c unit tests).
+- [x] Decouple `src/coupling/CMakeLists.txt` (`sim_coupling_core`,
+  `sim_coupling_adapters`, `sim_coupling_wind_water`, aggregate `sim_coupling`)
+  and add minimal per-target compile/link contract smoke tests under
+  `tests/contracts/`.
 
 ### P2 — Diagnostics, Structured Logging & Long-Term Testing
 - [ ] **Adopt a standard C++ logging library** (e.g., `spdlog` or `quill`,

@@ -16,7 +16,7 @@ HOT_TARGETS = [
     ("Simulation (advect/collide/grav)", "src/flip/CMakeFiles/flip_core.dir/simulation.cpp.o", r"advect_particles|collide_with_box|apply_gravity"),
     ("Pressure projection (CG)", "src/flip/CMakeFiles/flip_core.dir/deposited_mass_projection.cpp.o", r"project_deposited_mass"),
     ("Vorticity confinement", "src/flip/CMakeFiles/flip_core.dir/vorticity.cpp.o", r"apply_vorticity_confinement"),
-    ("WindWater coupling", "src/coupling/CMakeFiles/sim_coupling.dir/wind_water.cpp.o", r"apply_air_drag|sync_.*water_to_air"),
+    ("WindWater coupling", "src/coupling/CMakeFiles/sim_coupling_wind_water.dir/wind_water.cpp.o", r"apply_air_drag|sync_.*water_to_air"),
 ]
 
 # x86-64 FP instruction regexes (AT&T syntax from objdump -d -C).
@@ -96,7 +96,7 @@ def main() -> int:
             check=True,
         )
         subprocess.run(
-            ["cmake", "--build", str(build_dir), "--target", "flip_core", "lbm_core", "sim_coupling", "-j"],
+            ["cmake", "--build", str(build_dir), "--target", "flip_core", "lbm_core", "sim_coupling_wind_water", "-j"],
             check=True,
         )
 

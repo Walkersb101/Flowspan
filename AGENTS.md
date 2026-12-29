@@ -46,14 +46,18 @@ sandbox. Keep every change aligned with four core principles:
 
 ```text
 sim (INTERFACE)
-├── sim_sync         [PUBLIC sim; PRIVATE Threads::Threads]
-│   └── sim_mpi      [PUBLIC sim_sync, MPI::MPI_CXX]
-├── flip_core        [PUBLIC sim, OpenMP::OpenMP_CXX]
-│   └── flip_split   [PUBLIC flip_core, sim_sync]
-├── lbm_core         [PUBLIC sim, OpenMP::OpenMP_CXX]
-├── sph_core         [PUBLIC sim; PRIVATE OpenMP::OpenMP_CXX]
-├── spray_core (INTERFACE) [INTERFACE sim, OpenMP::OpenMP_CXX]
-└── sim_coupling     [PUBLIC flip_core, lbm_core, spray_core, sim_sync]
+├── sim_sync              [PUBLIC sim; PRIVATE Threads::Threads]
+│   └── sim_mpi           [PUBLIC sim_sync, MPI::MPI_CXX]
+├── flip_core             [PUBLIC sim, OpenMP::OpenMP_CXX]
+│   ├── flip_split        [PUBLIC flip_core, sim_sync]
+│   └── flip_piston_fixture [PUBLIC flip_core] (verification fixture only)
+├── lbm_core              [PUBLIC sim, OpenMP::OpenMP_CXX]
+├── sph_core              [PUBLIC sim; PRIVATE OpenMP::OpenMP_CXX]
+├── spray_core (INTERFACE)[INTERFACE sim, OpenMP::OpenMP_CXX]
+└── sim_coupling_core     [PUBLIC sim]
+    ├── sim_coupling_adapters   [PUBLIC sim_coupling_core, flip_core, lbm_core]
+    ├── sim_coupling_wind_water [PUBLIC flip_core, lbm_core, spray_core, sim_sync]
+    └── sim_coupling (INTERFACE)[INTERFACE sim_coupling_core, adapters, wind_water]
 ```
 
 ### Fast verification commands
