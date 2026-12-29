@@ -63,6 +63,13 @@ jobs:
         run: cmake --build --preset ${{ matrix.preset }} -j "$GH_BUILD_JOBS"
       - name: Test (complete preset CTest suite)
         run: ctest --preset ${{ matrix.preset }} -j "$GH_BUILD_JOBS" --no-tests=error
+      - name: Verify FLIP_ENABLE_TELEMETRY=OFF build and smoke
+        if: matrix.preset == 'headless-release'
+        run: |
+          cmake --preset headless-release -B build/telemetry-off -DFLIP_ENABLE_TELEMETRY=OFF -DFLIP_TEST_OMP_THREADS=1
+          cmake --build build/telemetry-off --target flip_headless flip_tests -j "$GH_BUILD_JOBS"
+          ./build/telemetry-off/flip_tests "[sim][telemetry]"
+          ctest --test-dir build/telemetry-off -R headless_and_blender_smoke --output-on-failure --no-tests=error
 
   # Long runs (sanitizers, integration, coverage, numerical-acceptance) use
   # Rocinante (6 workers + 4 GB ccache + pre-installed MPI/X11) on main pushes,

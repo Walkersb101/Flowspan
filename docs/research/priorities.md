@@ -1,5 +1,11 @@
 # Research priorities
 
+> **Work-order note:** [docs/TODO.md](../TODO.md) is the authoritative
+> execution order for active development. The supporting investigations below
+> (preCICE comparison, spatial mapping fixtures, GPU/DLPack, HDF5/openPMD
+> restart, and 1D fluid–solid coupling) are **deferred background studies** to
+> consult when their corresponding milestone becomes active.
+
 ## Current work — coupling independent fluid simulations
 
 Follow the [active milestones](coupling-roadmap.md). First test

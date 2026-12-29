@@ -188,3 +188,12 @@ The experiment combined a column volume update, divergence-preserving air
 velocity extension and a continuous transport spline. It changed both the
 pressure geometry and marker transport, so its stability does not isolate
 a fix for the ordinary APIC path.
+
+## Active probe budget ledger
+
+- **Baseline on `main` (`7c87679`, standard trilinear MAC APIC):**
+  `0.50 m / 25.0 ms` fails at `9.90 s` (`7.116×`), `0.50 m / 12.5 ms` fails at
+  `10.55 s` (`9.119×`), `0.25 m / 12.5 ms` passes (`1.556×`).
+- **Remaining autonomous probe budget:** `2 / 2` (standard published methods
+  only; no custom half-edge vectors or unpublished persistent marker state).
+- **Probes recorded:** none yet on `main` since Step 0 close-out.
