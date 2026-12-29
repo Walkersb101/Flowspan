@@ -352,9 +352,12 @@ callers still requires a separate check.
 
 - **Structural consolidation is separated from open numerical research.**
   Steps 1, 2, 4, 5, and 6 (structural ownership) achieved their goal of
-  retiring the closed-column fork and unifying solver ownership. Step 3
-  (the closed-tank `0.5 m / 12.5 ms` APIC energy-drift defect) is decoupled
-  from consolidation so it no longer blocks clean branch integration.
+  retiring the closed-column fork and unifying solver ownership. Ocean
+  ownership was part of the historical consolidation exploration and is now
+  deferred to [docs/TODO.md](../TODO.md) (there is no `ocean_core` target on
+  `main`). Step 3 (the closed-tank `0.5 m / 12.5 ms` APIC energy-drift
+  defect) is decoupled from consolidation so it no longer blocks clean branch
+  integration.
 - **Custom material half-edge vectors are rejected.** Under the
   Standard-Method-First Gate in [AGENTS.md](../../AGENTS.md), Flowspan will
   not introduce unpublished Lagrangian shape-vector state into FLIP markers.

@@ -9,8 +9,8 @@ on:
     - cron: "0 3 * * 0"
 
 concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  group: ci-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: ${{ github.event_name != 'schedule' }}
 
 permissions:
   contents: read
@@ -173,7 +173,9 @@ jobs:
           name: coverage-report
           path: |
             build/coverage/summary.json
-            build/coverage/index.html
+            build/coverage/index*.html
+            build/coverage/*.css
+            build/coverage/*.js
           if-no-files-found: ignore
 
   # Durable long-run numerical acceptance job (APIC 36s packet study).
@@ -184,7 +186,6 @@ jobs:
     name: numerical-acceptance (APIC packet study)
     runs-on: ${{ github.ref == 'refs/heads/main' && 'flowspan-ci' || 'ubuntu-24.04' }}
     timeout-minutes: 45
-    continue-on-error: true
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -208,13 +209,16 @@ jobs:
           JOBS=${{ runner.environment == 'self-hosted' && env.ROCINANTE_BUILD_JOBS || env.GH_BUILD_JOBS }}
           cmake --preset headless-release -DBUILD_TESTING=OFF
           cmake --build --preset headless-release --target flip_packet_study -j "$JOBS"
-      - name: Run 36-second APIC packet suite and summarize
+      - name: Run 36-second APIC packet suite
         run: |
           mkdir -p build/numerical-acceptance
           for level in coarse half-step fine; do
             OMP_NUM_THREADS=4 build/headless-release/flip_packet_study "$level" apic reference \
               > "build/numerical-acceptance/apic-$level.csv"
           done
+      - name: Evaluate packet bounds (advisory while APIC defect is open)
+        continue-on-error: true
+        run: |
           python3 tools/coupling_survey.py --require-packet-bounds \
             --packet build/numerical-acceptance/apic-coarse.csv \
             --packet build/numerical-acceptance/apic-half-step.csv \

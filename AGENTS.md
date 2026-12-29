@@ -38,7 +38,7 @@ sandbox. Keep every change aligned with four core principles:
 | `include/spray` · `src/spray` | Spray, mist field, and whitewater/foam transport (header-only) |
 | `include/coupling` · `src/coupling` | Physical exchanges, wind–water coupling, adapters, and world coupler |
 | `apps/*` | `viewer`, `headless`, `wave`, `benchmark`, `chimera`, `coupling`, `lbm`, `waterfall` |
-| `tests/*` | Catch2 unit/integration suites matching each component plus `tests/apps/{viewer,wave}` |
+| `tests/*` | Catch2 unit/integration suites matching each component plus `tests/apps/{headless,viewer,wave}` and `tests/contracts` |
 | `tools/*` | `check.py`, `format.py`, `coverage.py`, `simd_audit.py`, `coupling_survey.py`, `ci/` |
 | `blender/flowspan_addon` | Blender add-on and material helpers (plus `blender/build_waterfall_scene.py`) |
 
@@ -54,10 +54,10 @@ sim (INTERFACE)
 ├── lbm_core              [PUBLIC sim, OpenMP::OpenMP_CXX]
 ├── sph_core              [PUBLIC sim; PRIVATE OpenMP::OpenMP_CXX]
 ├── spray_core (INTERFACE)[INTERFACE sim, OpenMP::OpenMP_CXX]
-└── sim_coupling_core     [PUBLIC sim]
-    ├── sim_coupling_adapters   [PUBLIC sim_coupling_core, flip_core, lbm_core]
-    ├── sim_coupling_wind_water [PUBLIC flip_core, lbm_core, spray_core, sim_sync]
-    └── sim_coupling (INTERFACE)[INTERFACE sim_coupling_core, adapters, wind_water]
+├── sim_coupling_core     [PUBLIC sim]
+│   ├── sim_coupling_adapters   [PUBLIC sim_coupling_core, flip_core, lbm_core]
+│   └── sim_coupling (INTERFACE)[INTERFACE sim_coupling_core, adapters, wind_water]
+└── sim_coupling_wind_water     [PUBLIC flip_core, lbm_core, spray_core, sim_sync]
 ```
 
 ### Fast verification commands

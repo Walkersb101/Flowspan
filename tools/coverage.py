@@ -34,10 +34,10 @@ run(fast / "flip_headless")
 run(fast / "flip_wave", out / "wave.csv", "all")
 gcov_exe = os.environ.get("GCOV", "gcov")
 # High-frequency D3Q19 direction loops legitimately exceed gcovr's default
-# suspicious-hit heuristic across 200+ tests; warn once per file while keeping
-# strict errors on negative hits and corrupt gcov files.
+# suspicious-hit heuristic across 200+ tests; disable only that threshold so
+# legitimate execution counts are preserved while keeping strict parse errors.
 run("gcovr", "--gcov-executable", gcov_exe, "-f", "^src/", "-f", "^include/",
     "-f", "^apps/", "--merge-lines", "--exclude-noncode-lines",
-    "--gcov-ignore-parse-errors=suspicious_hits.warn_once_per_file",
+    "--gcov-suspicious-hits-threshold=0",
     "--txt", "-", "--print-summary", "--html-details", out / "index.html",
     "--json-summary", out / "summary.json", out)

@@ -16,6 +16,10 @@ WALL = (16.0, 33.0)
 ARRIVAL_FRACTION = 0.05
 PACKET_DURATION_S = 36.0
 PACKET_STEP_TOLERANCE = 1e-7
+PACKET_SPEED_LIMIT_MS = 0.6
+PACKET_ENERGY_RATIO_LIMIT = 4.0
+PACKET_REFERENCE_PAIR = ("reference", "extended_reference")
+REST_CASES = ("rest",)
 PACKET_CASES = ("short_inlet", "long_inlet", "reference", "extended_reference")
 SHELF_CASES = ("short_shelf", "long_shelf")
 COMPARISONS = (
@@ -85,8 +89,9 @@ def ocean_summary(path):
 def packet_summary(path):
     data = rows(path)
     names = {row["case"] for row in data}
-    standalone = len(names) == 1 and names <= set(PACKET_CASES + SHELF_CASES)
-    if not standalone and (
+    reference_pair = names == set(PACKET_REFERENCE_PAIR)
+    standalone = len(names) == 1 and names <= set(PACKET_CASES + SHELF_CASES + REST_CASES)
+    if not standalone and not reference_pair and (
         not set(PACKET_CASES) <= names
         or names.intersection(SHELF_CASES) not in (set(), set(SHELF_CASES))
     ):
@@ -142,24 +147,42 @@ def packet_summary(path):
             key=lambda row: float(row["time_s"]),
         )
         energy = column(subset, "energy_per_density")
+        speeds = column(subset, "peak_speed_ms")
         flags = column(subset, "bounds_pass") if "bounds_pass" in subset[0] else []
+        scale = (
+            column(subset, "initial_wave_energy_per_density")[0]
+            if "initial_wave_energy_per_density" in subset[0]
+            else None
+        )
+        step_passes = []
+        for idx, (speed, value) in enumerate(zip(speeds, energy)):
+            csv_ok = (flags[idx] == 1) if flags else True
+            speed_ok = math.isfinite(speed) and speed <= PACKET_SPEED_LIMIT_MS
+            if scale is None or scale == 0.0:
+                energy_ok = True
+            elif scale > 0.0:
+                ratio = abs(value - energy[0]) / scale
+                energy_ok = math.isfinite(ratio) and ratio <= PACKET_ENERGY_RATIO_LIMIT
+            else:
+                energy_ok = False
+            step_passes.append(csv_ok and speed_ok and energy_ok)
         bounds[case] = {
             "rest_speed_ms": max(column(subset, "rest_speed_ms")),
-            "peak_water_speed_ms": max(column(subset, "peak_speed_ms")),
+            "peak_water_speed_ms": max(speeds),
             "min_mechanical_energy_per_density": min(energy),
             "max_abs_mechanical_energy_change_per_density": max(abs(value - energy[0]) for value in energy),
-            "bounds_pass": all(flags) if flags else None,
+            "bounds_pass": all(step_passes) if flags else (False if not all(step_passes) else None),
         }
-        if flags:
+        if flags or not all(step_passes):
             bounds[case]["first_bound_failure_s"] = next(
-                (float(row["time_s"]) for row, flag in zip(subset, flags) if flag == 0),
+                (float(row["time_s"]) for row, ok in zip(subset, step_passes) if not ok),
                 None,
             )
-        if "initial_wave_energy_per_density" in subset[0]:
-            scale = column(subset, "initial_wave_energy_per_density")[0]
-            bounds[case]["peak_energy_change_over_initial_wave_energy"] = (
-                bounds[case]["max_abs_mechanical_energy_change_per_density"] / scale
-            )
+        if scale is not None:
+            if scale > 0.0:
+                bounds[case]["peak_energy_change_over_initial_wave_energy"] = (
+                    bounds[case]["max_abs_mechanical_energy_change_per_density"] / scale
+                )
             bounds[case]["initial_crest_volume_height_m"] = column(subset, "initial_crest_volume_height_m")[0]
         if "column_volume_m3" in subset[0]:
             volumes = column(subset, "column_volume_m3")
@@ -174,7 +197,7 @@ def packet_summary(path):
             bounds[case]["shelf_pressure_work_j"] = sum(column(subset, "shelf_outlet_pressure_work_j"))
             bounds[case]["flip_cell_pressure_work_j"] = sum(column(subset, "inlet_cell_pressure_work_j"))
 
-    if standalone:
+    if standalone or reference_pair:
         return {
             "dx_m": column(data, "dx_m")[0],
             "dt_s": column(data, "dt_s")[0],

@@ -34,6 +34,7 @@ endif()
 target_link_libraries(sim INTERFACE spdlog::spdlog_header_only)
 target_compile_definitions(sim INTERFACE
     $<$<CONFIG:Release>:SPDLOG_ACTIVE_LEVEL=SPDLOG_LEVEL_INFO>
+    $<$<NOT:$<CONFIG:Release>>:SPDLOG_ACTIVE_LEVEL=SPDLOG_LEVEL_TRACE>
 )
 if(FLIP_COVERAGE)
     if(NOT CMAKE_CXX_COMPILER_ID STREQUAL "GNU")

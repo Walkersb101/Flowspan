@@ -69,9 +69,10 @@ OMP_NUM_THREADS=4 ./build/headless-release/flip_headless
 Use `headless-debug` for a Debug build without graphics. Local preset overrides
 belong in `CMakeUserPresets.json`, which is ignored by Git.
 
-To build the headless runner without downloading dependencies, configure with
-`cmake --preset headless-release -DBUILD_TESTING=OFF`. Reconfigure with
-`-DBUILD_TESTING=ON` to restore tests.
+To build the headless runner without Catch2 or viewer downloads, configure
+with `cmake --preset headless-release -DBUILD_TESTING=OFF`. Note that `spdlog`
+is still fetched via CMake if not already installed on the system. Reconfigure
+with `-DBUILD_TESTING=ON` to restore tests.
 
 The headless executable advances 240 fixed steps and prints time per step. This
 is a quick timing tool for the demo, not a representative FLIP benchmark.

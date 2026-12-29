@@ -43,9 +43,10 @@ orientation, and clean target boundaries before driving into new solvers.
   `tests/contracts/`.
 
 ### P2 — Diagnostics, Structured Logging & Long-Term Testing *(Complete)*
-- [x] **Adopt `spdlog` (`v1.15.1` header-only)** via `include/sim/log.hpp`
-  (`FLOWSPAN_LOG_*` macros, `NDEBUG` compile-out of trace/debug, thread-safe
-  leveled logging, unit tests in `tests/sim/log.cpp`).
+- [x] **Adopt `spdlog >= 1.12`** (with `v1.15.1` FetchContent fallback,
+  header-only) via `include/sim/log.hpp` (`FLOWSPAN_LOG_*` macros, Release
+  compile-time level `INFO` / non-Release `TRACE`, thread-safe leveled logging,
+  unit tests in `tests/sim/log.cpp`).
 - [x] Redesign `sim::telemetry` (`include/sim/telemetry.hpp`) with compile-time
   opt-out (`FLIP_ENABLE_TELEMETRY=OFF`), single atomic-bool disabled fast path,
   mutex-protected `std::shared_ptr` concurrent sink lifetime, portable
@@ -55,8 +56,8 @@ orientation, and clean target boundaries before driving into new solvers.
   (`tests/flip/parallel.cpp`), `flip_headless` CLI + JSONL smoke test, and
   Blender script syntax checks (`tests/apps/headless/`).
 - [x] Split `.github/workflows/ci.yml` across GitHub-hosted runners (`format`,
-  `headless-debug`, `headless-release`, `sanitizers`) and Rocinante
-  (`integration`, `coverage` with 6 workers), and add a separate manual/weekly
+  `headless-debug`, `headless-release`) and Rocinante (`sanitizers`,
+  `integration`, `coverage` with 6 workers), and add a separate manual/weekly
   `numerical-acceptance` job for the 36-second APIC packet study.
 
 ---

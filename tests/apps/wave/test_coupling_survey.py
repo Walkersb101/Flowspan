@@ -35,7 +35,7 @@ class PacketAcceptanceTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "packet.csv"
             with path.open("w", newline="") as stream:
-                writer = csv.DictWriter(stream, fieldnames=self.rows[0])
+                writer = csv.DictWriter(stream, fieldnames=rows[0])
                 writer.writeheader()
                 writer.writerows(rows)
             return subprocess.run(
@@ -65,6 +65,44 @@ class PacketAcceptanceTest(unittest.TestCase):
         result = self.read_packet(self.rows)
         self.assertEqual(result.returncode, 2)
         self.assertIn("conflicting reference bound flags", result.stderr)
+
+    def test_spoofed_bounds_pass_with_excessive_speed_is_rejected(self):
+        for row in self.rows:
+            if row["time_s"] == 36:
+                row["peak_speed_ms"] = 9.0
+                row["bounds_pass"] = 1
+        result = self.read_packet(self.rows)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("reference", result.stderr)
+
+    def test_spoofed_bounds_pass_with_excessive_energy_ratio_is_rejected(self):
+        for row in self.rows:
+            row["initial_wave_energy_per_density"] = 1.0
+            row["initial_crest_volume_height_m"] = 0.0
+            if row["time_s"] == 36:
+                row["energy_per_density"] = 4.5
+                row["bounds_pass"] = 1
+        result = self.read_packet(self.rows)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("reference", result.stderr)
+
+    def test_default_all_reference_pair_is_accepted(self):
+        extended = [dict(row, case="extended_reference") for row in self.rows]
+        result = self.read_packet(self.rows + extended)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_rest_case_with_zero_wave_energy_scale_is_accepted(self):
+        rest = [
+            dict(
+                row,
+                case="rest",
+                initial_wave_energy_per_density=0.0,
+                initial_crest_volume_height_m=0.0,
+            )
+            for row in self.rows
+        ]
+        result = self.read_packet(rest)
+        self.assertEqual(result.returncode, 0, result.stderr)
 
 
 if __name__ == "__main__":

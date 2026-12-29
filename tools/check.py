@@ -9,9 +9,9 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def run(cmd, *, cwd=ROOT):
+def run(cmd, *, cwd=ROOT, env=None):
     print(f"+ {' '.join(str(c) for c in cmd)}", flush=True)
-    subprocess.run(cmd, cwd=cwd, check=True)
+    subprocess.run(cmd, cwd=cwd, env=env, check=True)
 
 
 def git_revision():
@@ -79,7 +79,8 @@ def main():
             run_preset("integration", args.jobs)
 
     if args.coverage:
-        run(["uv", "run", "tools/coverage.py"])
+        cov_env = {**os.environ, "CMAKE_BUILD_PARALLEL_LEVEL": str(args.jobs)}
+        run(["uv", "run", "tools/coverage.py"], env=cov_env)
 
     print("All requested checks passed.", flush=True)
 

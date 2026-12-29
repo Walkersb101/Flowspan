@@ -92,6 +92,17 @@ also exercise transport through those discontinuities.
 | 0.50 | 12.5 | 0.265 | 5.703 | 19.65 |
 | 0.25 | 12.5 | 0.429 | 1.627 | Pass |
 
+> **Current `main` baseline (standard trilinear MAC APIC, without RT0):**
+> Running `flip_packet_study` for 36 s on `main` (which uses standard
+> trilinear MAC APIC advection rather than the historical RT0 cellwise
+> reconstruction above) measures:
+>
+> | Cell size (m) | Time step (ms) | Peak energy change / initial wave energy | First bound failure (s) |
+> | ---: | ---: | ---: | ---: |
+> | 0.50 | 25.0 | 7.116 | 9.90 |
+> | 0.50 | 12.5 | 9.119 | 10.55 |
+> | 0.25 | 12.5 | 1.556 | Pass |
+
 The limits remain 0.6 m/s and four times the initial wave-energy scale.
 The two grids pass at the same step-to-cell ratio. The timestep-only
 check still fails. The original launch rounds the marker count in each
