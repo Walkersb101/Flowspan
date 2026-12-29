@@ -60,6 +60,16 @@ orientation, and clean target boundaries before driving into new solvers.
   `integration`, `coverage` with 6 workers), and add a separate manual/weekly
   `numerical-acceptance` job for the 36-second APIC packet study.
 
+### P3 — Config-Driven Tooling & Machine-Readable Reports *(Backlog)*
+- [ ] Replace hardcoded paths, object lists, and build-target assumptions in
+  `tools/` scripts (such as `tools/simd_audit.py`, `tools/coverage.py`, and
+  `tools/check.py`) with declarative config files (e.g., TOML/JSON) so tools
+  stay decoupled from internal CMake layouts.
+- [ ] Standardize an opt-in machine-readable flag (e.g., `--json`, keeping
+  clear human-readable output as the default) across all `tools/` scripts so
+  automated runs can generate compact, structured reports that agents can
+  consume directly while humans still get readable summaries.
+
 ---
 
 ## 1. Bounded APIC Free-Surface Check *(Standard Methods Only)*
