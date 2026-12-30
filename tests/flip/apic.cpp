@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <cmath>
@@ -476,4 +477,163 @@ TEST_CASE("APIC pressure resolves different subcell surface elevations",
   const float flow = gravity_impulse * (left_fraction - right_fraction) /
                      (1 + left_fraction + right_fraction);
   CHECK(grid.velocity.u(1, 0, 0) == Catch::Approx(flow).margin(0.000001));
+}
+
+TEST_CASE("APIC preserves a near-ceiling air gap and handles a full sealed box",
+          "[flip][apic]") {
+  constexpr float spacing = 1.0f;
+  constexpr float dt = 0.05f;
+  constexpr int steps = 40;
+  constexpr float speed_limit = 1e-4f;
+  constexpr float mean_pressure_limit = 1e-4f;
+  constexpr int open_pool_wet_cells = 48;
+  constexpr int full_box_wet_cells = 64;
+
+  {
+    flip::Simulation water(sim::Lattice3D(4, 4, 4, spacing));
+    water.transfer_mode = flip::TransferMode::apic;
+    water.reset({{0, 0, 0}, {4, 3, 4}, {}, {8, 6, 8}});
+    for (int step = 0; step < steps; ++step) {
+      water.step(dt);
+      const auto wet =
+          std::ranges::count(water.grid.cell_types, flip::CellType::fluid);
+      REQUIRE(wet == open_pool_wet_cells);
+      REQUIRE(water.diagnostics().max_speed < speed_limit);
+    }
+  }
+
+  {
+    flip::Simulation full(sim::Lattice3D(4, 4, 4, spacing));
+    full.transfer_mode = flip::TransferMode::apic;
+    full.reset({{0, 0, 0}, {4, 4, 4}, {}, {8, 8, 8}});
+    for (int step = 0; step < steps; ++step) {
+      full.step(dt);
+      const auto wet =
+          std::ranges::count(full.grid.cell_types, flip::CellType::fluid);
+      REQUIRE(wet == full_box_wet_cells);
+      REQUIRE(full.diagnostics().max_speed < speed_limit);
+    }
+    double pressure_sum = 0.0;
+    for (float p : full.grid.pressure.values) pressure_sum += double(p);
+    const double mean_pressure =
+        pressure_sum / double(full.grid.pressure.values.size());
+    REQUIRE(std::abs(mean_pressure) < mean_pressure_limit);
+  }
+}
+
+TEST_CASE("APIC sparse marker translation and free fall stay bounded",
+          "[flip][apic]") {
+  constexpr float dt = 0.05f;
+  constexpr int steps = 40;
+  constexpr float min_step1_speed = 0.985f;
+  constexpr float min_step40_speed = 0.96f;
+  constexpr float max_speed = 1.01f;
+
+  // Single corner marker translating under zero gravity must not bleed large
+  // velocities into unsupported faces or suffer heavy drag.
+  {
+    flip::Simulation sim(sim::Lattice3D(10, 10, 10, 1.0f));
+    sim.transfer_mode = flip::TransferMode::apic;
+    sim.gravity = {};
+    sim.reset({{3.875f, 3.875f, 3.875f},
+               {0.25f, 0.25f, 0.25f},
+               {1, 0, 0},
+               {1, 1, 1}});
+    sim.step(dt);
+    REQUIRE(std::isfinite(sim.particles.vx[0]));
+    REQUIRE(sim.particles.vx[0] > min_step1_speed);
+    REQUIRE(sim.particles.vx[0] <= max_speed);
+
+    for (int step = 1; step < steps; ++step) sim.step(dt);
+    REQUIRE(std::isfinite(sim.particles.vx[0]));
+    REQUIRE(sim.particles.vx[0] > min_step40_speed);
+    REQUIRE(sim.particles.vx[0] <= max_speed);
+  }
+
+  // Isolated marker in free fall receives full -g*dt across all subcell offsets
+  // (including cell corners where surrounding faces have deposited weight).
+  const float expected_dv = flip::earth_gravity_ms2[1] * dt;
+  const float expected_dy = expected_dv * dt;
+  constexpr float velocity_tol = 1e-4f;
+  // During RK4 advection from a cell corner, substeps cross slightly into the
+  // adjacent cell whose far face had zero initial weight (~1.2% displacement
+  // lag without air extrapolation), while gathered vy is exact to 1e-4.
+  constexpr float position_tol = 5e-4f;
+  for (float center : {4.0f, 4.25f, 4.49f, 4.5f, 4.75f}) {
+    flip::Simulation sim(sim::Lattice3D(10, 10, 10, 1.0f));
+    sim.transfer_mode = flip::TransferMode::apic;
+    sim.reset({{center - 0.125f, center - 0.125f, center - 0.125f},
+               {0.25f, 0.25f, 0.25f},
+               {},
+               {1, 1, 1}});
+    const float y0 = sim.particles.y[0];
+    sim.step(dt);
+
+    REQUIRE(std::isfinite(sim.particles.y[0]));
+    REQUIRE(std::isfinite(sim.particles.vy[0]));
+    REQUIRE(sim.particles.vy[0] ==
+            Catch::Approx(expected_dv).margin(velocity_tol));
+    REQUIRE(sim.particles.y[0] - y0 ==
+            Catch::Approx(expected_dy).margin(position_tol));
+  }
+}
+
+TEST_CASE(
+    "APIC zero-gravity block impact with strong vorticity confinement stays "
+    "bounded",
+    "[flip][apic]") {
+  constexpr float spacing = 4.0f;
+  constexpr float velocity_scale = 8.0f;
+  constexpr float strong_confinement = 10.0f;
+  constexpr double cutoff = 18.0 * spacing / velocity_scale;
+  constexpr int max_steps = 256;
+  constexpr double max_peak_energy_ratio = 2.0;
+
+  const auto kinetic_energy = [](const flip::Simulation &sim) {
+    double e = 0.0;
+    const auto &p = sim.particles;
+    for (std::size_t i = 0; i < p.size(); ++i)
+      e += 0.5 * (double(p.vx[i]) * p.vx[i] + double(p.vy[i]) * p.vy[i] +
+                  double(p.vz[i]) * p.vz[i]);
+    return e;
+  };
+
+  const auto run_case = [&](float confinement, float target_cfl) {
+    flip::Simulation sim(sim::Lattice3D(18, 12, 8, spacing));
+    sim.transfer_mode = flip::TransferMode::apic;
+    sim.gravity = {};
+    sim.vorticity_confinement = confinement;
+    sim.reset({{spacing, 0, 0},
+               {6 * spacing, 8 * spacing, 8 * spacing},
+               {velocity_scale, 0, 0},
+               {12, 16, 16}});
+
+    const double e0 = kinetic_energy(sim);
+    double time = 0.0;
+    double peak_ratio = 1.0;
+    for (int step = 0; time < cutoff && step < max_steps; ++step) {
+      const float dt = std::min(sim.cfl_dt(target_cfl), float(cutoff - time));
+      sim.step(dt);
+      const auto &p = sim.particles;
+      for (const auto *values :
+           {&p.x, &p.y, &p.z, &p.vx, &p.vy, &p.vz, &p.c_ux, &p.c_uy, &p.c_uz,
+            &p.c_vx, &p.c_vy, &p.c_vz, &p.c_wx, &p.c_wy, &p.c_wz})
+        REQUIRE(std::ranges::all_of(*values,
+                                    [](float v) { return std::isfinite(v); }));
+      time += dt;
+      peak_ratio = std::max(peak_ratio, kinetic_energy(sim) / e0);
+    }
+    REQUIRE(time >= cutoff);
+    return std::pair{peak_ratio, kinetic_energy(sim) / e0};
+  };
+
+  for (float target_cfl : {0.95f, 0.225f}) {
+    const auto [baseline_peak, baseline_final] = run_case(0.0f, target_cfl);
+    const auto [confined_peak, confined_final] =
+        run_case(strong_confinement, target_cfl);
+    REQUIRE(baseline_peak <= max_peak_energy_ratio);
+    REQUIRE(confined_peak <= max_peak_energy_ratio);
+    REQUIRE(baseline_final <= 1.01);
+    REQUIRE(confined_final <= 1.01);
+  }
 }

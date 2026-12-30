@@ -191,9 +191,160 @@ a fix for the ordinary APIC path.
 
 ## Active probe budget ledger
 
-- **Baseline on `main` (`7c87679`, standard trilinear MAC APIC):**
-  `0.50 m / 25.0 ms` fails at `9.90 s` (`7.116×`), `0.50 m / 12.5 ms` fails at
-  `10.55 s` (`9.119×`), `0.25 m / 12.5 ms` passes (`1.556×`).
-- **Remaining autonomous probe budget:** `2 / 2` (standard published methods
-  only; no custom half-edge vectors or unpublished persistent marker state).
-- **Probes recorded:** none yet on `main` since Step 0 close-out.
+- **Reproduced baseline:** `main` at `7cfdaa5`, on the branch
+  `fix/apic-free-surface`, using the headless Release preset on an Intel
+  Core Ultra 7 255H with `OMP_NUM_THREADS=4`. The packet initialization
+  uses deterministic sampling and has no random seed.
+- **Remaining autonomous probe budget:** `0 / 2` (both probes exhausted;
+  Probe 2 rejected on independent review — escalated to conservative
+  PLIC-VOF free-surface milestone in
+  [plic-vof-apic.md](../research/plic-vof-apic.md)).
+
+| 36 s APIC reference packet | Peak speed (m/s) | Peak energy change / initial wave energy | First failure (s) | Launch rest speed (m/s) |
+| --- | ---: | ---: | ---: | ---: |
+| Coarse, 0.50 m / 25.0 ms | 0.435 | 7.116 | 9.90 | 6.820e-6 |
+| Half-step, 0.50 m / 12.5 ms | 0.365 | 9.119 | 10.55 | 8.300e-6 |
+| Fine, 0.25 m / 12.5 ms | 0.390 | 1.556 | Pass | 5.267e-6 |
+
+`tools/coupling_survey.py --require-packet-bounds` exited 1 for the two
+coarse cases. The flat-pool regression ended at 3.07e-7 m/s with maximum
+absolute divergence 2.478e-5 1/s. The unequal-support regression reported
+zero to Catch2's printed precision at all 40 steps. Both passed.
+
+The CSVs, strict survey logs, and verbose rest output are under
+`build/apic-free-surface/`. Each CSV was generated with
+`OMP_NUM_THREADS=4 build/headless-release/flip_packet_study <level> apic reference`.
+The rest command used the same thread setting and
+`build/headless-release/flip_tests 'APIC keeps a hydrostatic pool at rest,APIC hydrostatic rest is independent of unequal marker support' -s`.
+
+### Standard-method comparison for Item 1
+
+The monolithic FLIP core deposits APIC face mass and affine momentum with
+staggered trilinear weights. In the same scatter it marks occupied cells wet
+and constructs a separate cell-centred sphere-union field with radius one
+cell. The solver enforces the closed walls, snapshots pre-force velocities,
+applies gravity to wet-adjacent interior faces, and projects with uniform
+liquid density for APIC. The pressure matrix and gradient share the same
+wet-to-air distance. A sign-consistent cut uses a fraction clamped to
+[0.1, 1]. An inconsistent cut uses one full cell. APIC then gathers
+velocity and its affine gradient before RK4 advection and box collision.
+Air-only faces retain their deposited values or zero throughout the step.
+
+[MantaFlow's APIC example](https://github.com/tum-pbs/mantaflow/blob/master/scenes/apic01_simple.py)
+advects with the previous step's extended MAC field, deposits, fills faces
+from weighted neighbours, marks occupied cells, applies forces and wall
+conditions, projects, then extends the projected velocity into air before
+APIC gather. It runs with dense sampling and skips resampling. Its
+[free-surface FLIP example](https://github.com/tum-pbs/mantaflow/blob/master/scenes/flip02_surface.py)
+reconstructs a particle level set for pressure and adjusts particle counts
+from the level set and projected grid. Both scenes keep particles during
+obstacle advection. Flowspan clamps positions and reflects normal particle
+velocity on box contact. Its fixed marker count also enters the packet's
+mass and energy accounting, so directly adopting count adjustment would
+change the measured mass without a corresponding volume redistribution.
+
+[Bridson's notes, §§4.5 and 6.2–6.3](https://www.cs.ubc.ca/~rbridson/fluidsimulation/fluids_notes.pdf)
+use the interface crossing between cell centres for pressure and describe
+extending liquid velocity into air for interpolation and transport. The
+crossing assumes opposite signs at wet and dry cell centres. MantaFlow's
+[pressure implementation](https://github.com/tum-pbs/mantaflow/blob/master/source/plugin/pressure.cpp)
+also guards the fraction evaluation and treats very small cuts specially.
+Flowspan's occupancy can label a negative sphere-union sample as air, so
+its full-cell fallback can replace the ghost-fluid distance as markers
+move. This is distinct from the already corrected pressure density defect.
+
+The packet and both rest tests exercise `Simulation::step`. Split equal-step
+(in-process and MPI), split multirate, and nested or rotated Chimera
+(in-process and MPI) assemble separate step schedules around shared transfer
+and advection. Their seam and fringe velocities have different ownership.
+The probes below target the monolithic closed box and do not change those
+schedules or the MPI transport.
+
+### Probe 1: post-projection air velocity extension
+
+A two-layer, nearest-neighbour-average MAC extension after projection,
+before APIC gather and RK4, will keep stale air-side samples out of the
+affine gradient and particle trajectory. Seed from pressure-valid interior
+faces with a wet neighbour and hold the wall-normal faces fixed. Keep
+pressure geometry, particle count, and box contact fixed.
+
+| 36 s APIC reference packet | Peak speed (m/s) | Peak energy change / initial wave energy | First failure (s) | Launch rest speed (m/s) |
+| --- | ---: | ---: | ---: | ---: |
+| Coarse | 0.509 | 8.054 | 10.15 | 6.839e-6 |
+| Half-step | 0.410 | 8.365 | 12.9375 | 8.357e-6 |
+| Fine | 0.522 | 2.112 | Pass | 4.118e-6 |
+
+The flat pool ended at 3.07e-7 m/s and 2.478e-5 1/s maximum absolute
+divergence. The unequal-support test passed all 40 steps with speed
+reported as zero to Catch2's printed precision. The strict survey failed
+on both coarse energy bounds. One probe remained after this candidate
+was rejected. Its patch is archived in `build/apic-free-surface/probe1.patch`.
+
+### Probe 2: level-set pressure-cell classification
+
+Re-run from the baseline with the existing reconstructed level set defining
+both the wet-cell mask and ghost-fluid interface in monolithic APIC. This
+applies the negative-inside cell classification in Bridson §6.2 and
+eliminates the occupancy-versus-level-set disagreement. It keeps the
+sphere radius, particle mass, transfer, projection clamp, and RK4 fixed.
+The reconstructed mask can extend into cells without deposited support,
+so the hydrostatic and packet bounds must be measured with the new mask.
+
+| 36 s APIC reference packet | Peak speed (m/s) | Peak energy change / initial wave energy | First failure (s) | Launch rest speed (m/s) |
+| --- | ---: | ---: | ---: | ---: |
+| Coarse, 0.50 m / 25.0 ms | 0.170 | 2.510 | Pass | 7.745e-6 |
+| Half-step, 0.50 m / 12.5 ms | 0.170 | 0.912 | Pass | 9.534e-6 |
+| Fine, 0.25 m / 12.5 ms | 0.222 | 0.390 | Pass | 4.137e-6 |
+
+All three 36 s packets passed `tools/coupling_survey.py --require-packet-bounds`
+(exit 0), with zero `inconsistent_phi_faces` on every step after `t = 0`, and
+both hydrostatic rest regressions passed. Its patch is archived in
+`build/apic-free-surface/probe2.patch`.
+
+#### Independent review & root-cause closure (Probe 2 rejected)
+
+Independent extreme-parameter stress testing (`build/apic-free-surface/review/`)
+rejected Probe 2 and reverted its solver and CI edits:
+
+1. **Vorticity confinement blow-up:** On a zero-gravity dam break (`h = 4 m`,
+   `v₀ = 8 m/s`, `vorticity_confinement = 10`), Probe 2 reached **52.4×**
+   initial kinetic energy at target CFL `0.95` and **138.5×** at target CFL
+   `0.225` (baseline remained `<= 1.0×` in both) because overwriting
+   `grid.cell_types` fed unsupported air-layer cells into `vorticity.cpp`.
+2. **Ceiling air-gap erasure & sparse drag:** A `4³` box (`h = 1 m`) with a
+   `3 m` pool expanded from `48` to `64` wet cells (`phi = -0.171 m` at
+   ceiling centers), silently converting an open free-surface tank into a
+   sealed pure-Neumann solve. A single translating corner marker activated 8
+   wet cells and slowed from `1.0` to `0.921 m/s` in one step (vs. `0.988` on
+   baseline).
+3. **Volume inflation & wave damping:** Probe 2 added `108 / 108 / 53.4 m³` of
+   wet-cell volume on step 1 with fixed marker mass, cutting `x = 10 m`
+   elevation RMS (first `8 s`) to `18% / 19% / 67%` of baseline and shifting
+   fine peak negative discharge from `2.76 s` to `5.19 s`.
+4. **Caller mismatch:** `WindWaterSimulation` consumes `grid.cell_types` as
+   LBM obstacle geometry, while Chimera assembles APIC transfer and pressure
+   directly without `Simulation::step()`.
+
+An independent exact work-budget replay of all 7,200 baseline steps
+(`build/apic-free-surface/independent/ledger.cpp`) closed the marker
+mechanical-energy budget to `< 2e-10 m⁵/s²`:
+
+- The wave packet is **not** numerically stiff (`omega * dt = 0.0397`,
+  advective CFL `<= 0.022`, kinetic energy decays monotonically `0.103 → 0.006`).
+- Nearly the entire upward drift is uncompensated pressure work
+  `W_mismatch = sum_f (M_f - B_f) u_f^+ P_f` (`+1.692 / +2.121 / +0.475 m⁵/s²`
+  vs. net mechanical change `+1.383 / +1.905 / +0.333 m⁵/s²`), driven by the
+  `radius = h` sphere-union `phi` placing `phi_air = -0.171 h < 0` on all 864
+  coarse surface faces and forcing the `theta = 1.0` fallback (`+0.229` already
+  injected before the first occupancy change at `1.025 s`).
+- Direct inspection of MantaFlow (`tum-pbs/mantaflow`: `apic01_simple.py`,
+  `flip02_surface.py`, `source/plugin/flip.cpp`, `source/plugin/pressure.cpp`)
+  confirmed MantaFlow does not pass `phi` in `apic01_simple.py`, uses
+  `radius ≈ 0.8747 h` in `flip02_surface.py` (which still clamps `theta = 1.0`
+  when `phi_fluid < phi_air < 0`), and relies on non-conservative particle
+  resampling (`adjustNumber`) and PIC damping (`flipRatio = 0.97`).
+
+Extreme-parameter regressions for the near-ceiling air gap, sparse marker
+translation/free fall, and zero-gravity strong vorticity confinement were added
+to `tests/flip/apic.cpp`. The planned conservative free-surface solution is
+documented in [plic-vof-apic.md](../research/plic-vof-apic.md).

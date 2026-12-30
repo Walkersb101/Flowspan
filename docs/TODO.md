@@ -59,26 +59,24 @@ active track per branch and follow the project ethos and guardrails in
 
 ---
 
-## 1. Bounded APIC Free-Surface Check *(Next Up — 2-Probe Budget, Standard Methods Only)*
+## 1. Bounded APIC Free-Surface Check *(Open — 0 / 2 Probes Remaining; Escalated to PLIC-VOF Plan)*
 
-- **Current `main` baseline** ([apic-wave.md](verification/apic-wave.md)):
-  `0.50 m / 25.0 ms` fails at `9.90 s` (`7.116×`), `0.50 m / 12.5 ms` fails at
-  `10.55 s` (`9.119×`), and `0.25 m / 12.5 ms` passes (`1.556×`) against the
-  `0.6 m/s` speed and `4×` initial wave-energy limits.
-- **Remaining autonomous probe budget:** `2 / 2` (record each hypothesis,
-  measured outcome, and remaining budget in [apic-wave.md](verification/apic-wave.md)).
-- Under the Standard-Method-First Gate in [AGENTS.md](../AGENTS.md), compare
-  Flowspan's standard MAC APIC stage sequence against published references
-  (e.g., MantaFlow velocity extrapolation, particle maintenance, and standard
-  ghost-fluid safeguards) on flat-pool rest, unequal-support rest, and all
-  three 36-second wave packets.
-- Keep stability regressions distinct from wave amplitude/phase convergence
-  (which requires a volume-consistent launch and an independent linear/Airy
-  reference).
-- Once all three production cases pass, remove `continue-on-error: true` from
-  the `numerical-acceptance` bounds step in `.github/workflows/ci.yml`.
-- Do not add custom Lagrangian shape vectors or unpublished persistent marker
-  state without explicit user approval.
+- [x] Reproduced `main` baseline (`0.50 m / 25.0 ms` fails at `9.90 s` / `7.116×`,
+  `0.50 m / 12.5 ms` fails at `10.55 s` / `9.119×`, `0.25 m / 12.5 ms` passes
+  at `1.556×`), closed the exact discrete work budget (`W_mismatch` from
+  `phi_air < 0` → `theta = 1.0` fallback), and audited MantaFlow's source
+  ([apic-wave.md](verification/apic-wave.md)).
+- [x] Executed 2/2 autonomous probes (Probe 1: air extension failed bounds;
+  Probe 2: `phi < 0` cell mask passed bounds but was rejected on independent
+  review for `108 m³` volume inflation, ceiling sealing, coupling mismatch, and
+  `52–138×` vorticity-confinement blow-up; reverted).
+- [x] Added extreme-parameter APIC stress regressions (near-ceiling air gap vs.
+  sealed box, sparse marker translation/free fall, zero-gravity strong
+  vorticity confinement) in `tests/flip/apic.cpp`.
+- [ ] Implement staged conservative **PLIC-VOF + APIC** free surface per
+  [plic-vof-apic.md](research/plic-vof-apic.md) (keeping `continue-on-error: true`
+  on `numerical-acceptance` in `.github/workflows/ci.yml` until all three 36 s
+  packets and the new extreme-parameter + linear-wave convergence gates pass).
 
 ---
 
