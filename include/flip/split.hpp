@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 
 #include "flip/exchange.hpp"
 #include "flip/simulation.hpp"
@@ -17,6 +18,16 @@ class LocalDomain {
  public:
   explicit LocalDomain(bool left, int resolution = MacGrid::resolution);
   int resolution() const { return simulation.grid.cells.ny; }
+  void set_transfer_mode(TransferMode mode) { simulation.transfer_mode = mode; }
+  TransferMode transfer_mode() const { return simulation.transfer_mode; }
+  void initialize_volume_fraction(std::array<float, 3> box_min,
+                                  std::array<float, 3> box_max);
+  void initialize_volume_fraction(
+      const std::function<double(double, double)> &surface_y);
+  const Field3D &volume_fraction() const {
+    return simulation.grid.volume_fraction;
+  }
+  double owned_volume() const;
   void reset(const sim::Particles &global);
   // Both peers call step with the same dt and an exchange for this pair.
   void step(float dt, Exchange &exchange);
@@ -56,6 +67,15 @@ class LocalDomain {
 class SplitSimulation {
  public:
   explicit SplitSimulation(int resolution = MacGrid::resolution);
+  void set_transfer_mode(TransferMode mode);
+  TransferMode transfer_mode() const { return left_domain.transfer_mode(); }
+  void initialize_volume_fraction(std::array<float, 3> box_min,
+                                  std::array<float, 3> box_max);
+  void initialize_volume_fraction(
+      const std::function<double(double, double)> &surface_y);
+  double total_volume() const {
+    return left_domain.owned_volume() + right_domain.owned_volume();
+  }
   void reset(const sim::Particles &particles);
   void step(float dt);
   const LocalDomain &domain(bool left) const {

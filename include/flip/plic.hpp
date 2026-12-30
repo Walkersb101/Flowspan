@@ -85,10 +85,16 @@ void project_with_plic(MacGrid &grid, float dt,
 
 // Conservative geometric PLIC-VOF advection (Weymouth & Yue 2010 directional
 // split with dilation correction). Substeps automatically so the per-substep
-// face CFL stays <= 0.25. `step_index` cycles the sweep axis order.
+// face CFL stays <= 0.25. `step_index` cycles the sweep axis order. When
+// `owned_x_end > owned_x_begin`, restricts conservative BFS redistribution to
+// owned x-columns [owned_x_begin, owned_x_end) and runs the x-sweep first so
+// split-domain peers with a 2-cell halo compute identical antisymmetric seam
+// fluxes. A positive `forced_substeps` uses the caller's shared substep
+// count without recomputing the CFL. The caller must respect the CFL bound.
 void advect_volume_fraction_plic(Field3D &volume_fraction,
                                  const sim::StaggeredFaces &velocity, float dt,
-                                 int step_index = 0);
+                                 int step_index = 0, int owned_x_begin = 0,
+                                 int owned_x_end = -1, int forced_substeps = 0);
 
 // Breadth-first nearest-neighbor velocity extrapolation into `layers` air
 // faces while holding all fluid-adjacent and solid-wall faces fixed. Obeys the

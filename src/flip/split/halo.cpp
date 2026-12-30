@@ -39,6 +39,24 @@ void exchange_masks(MacGrid &grid, bool left, StepExchange &exchange) {
   });
 }
 
+void exchange_volume_fraction(MacGrid &grid, bool left,
+                              StepExchange &exchange) {
+  const int n = grid.cells.ny;
+  const int half = n / 2;
+  std::vector<float> local_f, peer_f;
+  local_f.reserve(std::size_t(halo) * n * n);
+  visit_columns(left ? half - halo : halo, halo, grid.cells,
+                [&](int i, int j, int k) {
+                  local_f.push_back(grid.volume_fraction(i, j, k));
+                });
+  exchange.swap(Stage::velocity, std::span<const float>{local_f}, peer_f,
+                local_f.size());
+  std::size_t index = 0;
+  visit_columns(left ? half : 0, halo, grid.cells, [&](int i, int j, int k) {
+    grid.volume_fraction(i, j, k) = peer_f[index++];
+  });
+}
+
 // The left domain owns the shared u face. Send owner columns, including
 // tangential components, for extrapolation and grid-to-particle interpolation.
 double exchange_velocity(MacGrid &grid, bool left, StepExchange &exchange) {

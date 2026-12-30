@@ -191,9 +191,14 @@ std::vector<float> ChimeraPeer::sample_send_velocities(
 std::vector<float> ChimeraPeer::sample_send_pressures(
     const PeerLink &link) const {
   std::vector<float> result(link.send_fringes.size(), 0.0f);
+  std::span<const CellType> wet_cells;
+  if (chimera_detail::has_plic_volume(sim_)) wet_cells = sim_.grid.cell_types;
+  const auto gravity =
+      all_specs_[rank_].transform.vector_to_local(options_.world_gravity);
   for (std::size_t f = 0; f < link.send_fringes.size(); ++f) {
-    result[f] = chimera_detail::sample_cell_centered_local(
-        sim_.grid.pressure, link.send_fringes[f].partner_local_position);
+    result[f] = chimera_detail::sample_fringe_pressure(
+        sim_.grid.pressure, link.send_fringes[f].partner_local_position,
+        wet_cells, gravity);
   }
   return result;
 }
@@ -254,7 +259,10 @@ ChimeraPeerWindowStats ChimeraPeer::step_window(float window_dt) {
           substep_v[f] = std::numeric_limits<float>::quiet_NaN();
         }
         substep_p[f] =
-            pressure_start[f] + alpha * (pressure_end[f] - pressure_start[f]);
+            options_.transfer_mode == TransferMode::apic &&
+                    !std::isfinite(fringe_start[f])
+                ? pressure_end[f]
+                : std::lerp(pressure_start[f], pressure_end[f], alpha);
       }
       chimera_detail::run_chimera_substep(
           sim_, all_specs_, rank_, options_, boundary, dt, iter > 0 || s > 0,
@@ -314,18 +322,23 @@ ChimeraPeerWindowStats ChimeraPeer::step_window(float window_dt) {
   const auto pack_to =
       [&](int dst_rank, std::array<float, 3> world_pos,
           std::array<float, 3> world_vel,
-          const std::array<std::array<float, 3>, 3> &world_affine) {
+          const std::array<std::array<float, 3>, 3> &world_affine,
+          float donor_cell_fraction) {
         auto &buf = outgoing_by_rank[dst_rank];
-        buf.insert(buf.end(),
-                   {world_pos[0], world_pos[1], world_pos[2], world_vel[0],
-                    world_vel[1], world_vel[2], world_affine[0][0],
-                    world_affine[0][1], world_affine[0][2], world_affine[1][0],
-                    world_affine[1][1], world_affine[1][2], world_affine[2][0],
-                    world_affine[2][1], world_affine[2][2]});
+        buf.insert(
+            buf.end(),
+            {world_pos[0], world_pos[1], world_pos[2], world_vel[0],
+             world_vel[1], world_vel[2], world_affine[0][0], world_affine[0][1],
+             world_affine[0][2], world_affine[1][0], world_affine[1][1],
+             world_affine[1][2], world_affine[2][0], world_affine[2][1],
+             world_affine[2][2], donor_cell_fraction});
       };
 
   const auto &lat = all_specs_[rank_].lattice;
   const float eps = chimera_detail::handoff_clamp_epsilon_cells * lat.spacing;
+  const float donor_cell_fraction = chimera_detail::has_plic_volume(sim_)
+                                        ? chimera_detail::fringe_marker_volume
+                                        : 0.0f;
   for (std::size_t p = 0; p < exited_to_partner.size(); ++p) {
     std::array<float, 3> lp{exited_to_partner.x[p], exited_to_partner.y[p],
                             exited_to_partner.z[p]};
@@ -337,7 +350,8 @@ ChimeraPeerWindowStats ChimeraPeer::step_window(float window_dt) {
     const auto wv = all_specs_[rank_].transform.vector_to_world(lv);
     const int dst = owner_of_world_point(wp);
     if (dst >= 0 && dst != rank_) {
-      pack_to(dst, wp, wv, all_specs_[rank_].transform.tensor_to_world(la));
+      pack_to(dst, wp, wv, all_specs_[rank_].transform.tensor_to_world(la),
+              donor_cell_fraction);
     } else {
       lp[0] = std::clamp(lp[0], lat.origin[0] + eps,
                          lat.origin[0] + lat.nx * lat.spacing - eps);
@@ -360,7 +374,7 @@ ChimeraPeerWindowStats ChimeraPeer::step_window(float window_dt) {
     const int dst = owner_of_world_point(wp);
     if (dst >= 0 && dst != rank_) {
       pack_to(dst, wp, all_specs_[rank_].transform.vector_to_world(lv),
-              all_specs_[rank_].transform.tensor_to_world(la));
+              all_specs_[rank_].transform.tensor_to_world(la), 0.0f);
       continue;
     }
     chimera_detail::append_particle(kept, lp, lv, la);
@@ -403,7 +417,13 @@ ChimeraPeerWindowStats ChimeraPeer::step_window(float window_dt) {
                                incoming_markers[base + 13],
                                incoming_markers[base + 14]},
       };
+      const float donor_cell_fraction = incoming_markers[base + 15];
       auto lp = all_specs_[rank_].transform.point_to_local(wp);
+      if (!std::ranges::all_of(lp, [](float x) { return std::isfinite(x); }) ||
+          !(donor_cell_fraction >= 0.0f &&
+            donor_cell_fraction <= chimera_detail::fringe_marker_volume))
+        throw std::runtime_error(
+            "Invalid Chimera fringe marker volume or position");
       lp[0] = std::clamp(lp[0], lat.origin[0] + eps,
                          lat.origin[0] + lat.nx * lat.spacing - eps);
       lp[1] = std::clamp(lp[1], lat.origin[1] + eps,
@@ -413,6 +433,10 @@ ChimeraPeerWindowStats ChimeraPeer::step_window(float window_dt) {
       const auto lv = all_specs_[rank_].transform.vector_to_local(wv);
       const auto la = all_specs_[rank_].transform.tensor_to_local(wa);
       chimera_detail::append_particle(sim_.particles, lp, lv, la);
+      if (sim_.transfer_mode == TransferMode::apic)
+        chimera_detail::deposit_fringe_volume(
+            sim_.grid.volume_fraction, lp,
+            all_specs_[link.peer_rank].lattice.spacing, donor_cell_fraction);
     }
   }
 

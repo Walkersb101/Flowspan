@@ -8,6 +8,7 @@
 #include <stdexcept>
 
 #include "deposited_mass_projection.hpp"
+#include "plic_advection.hpp"
 #include "pressure_cg.hpp"
 
 namespace flip {
@@ -582,25 +583,26 @@ void project_with_plic(MacGrid &grid, float dt,
 
 void advect_volume_fraction_plic(Field3D &volume_fraction,
                                  const sim::StaggeredFaces &velocity, float dt,
-                                 int step_index) {
+                                 int step_index, int owned_x_begin,
+                                 int owned_x_end, int forced_substeps) {
   if (!(dt > 0.0f && std::isfinite(dt)))
     throw std::invalid_argument("Time step must be finite and positive");
   const auto &cells = volume_fraction.lattice;
   const int nx = cells.nx, ny = cells.ny, nz = cells.nz;
+  const bool split_owned = (owned_x_end > owned_x_begin) &&
+                           (owned_x_begin >= 0) && (owned_x_end <= nx) &&
+                           (owned_x_begin > 0 || owned_x_end < nx);
+  const int x_lo = split_owned ? owned_x_begin : 0;
+  const int x_hi = split_owned ? owned_x_end : nx;
   const double h = double(cells.spacing);
   const std::size_t count = cells.size();
 
-  // Compute maximum face CFL over all faces to enforce Weymouth-Yue stability.
-  double max_cfl = 0.0;
-  for (const auto *face : {&velocity.u, &velocity.v, &velocity.w}) {
-    for (float v : face->values)
-      max_cfl = std::max(max_cfl, std::abs(double(v)) * double(dt) / h);
+  int substeps = forced_substeps;
+  if (substeps <= 0) {
+    const double max_cfl = plic_detail::max_face_cfl(velocity, dt, h);
+    if (max_cfl == 0.0) return;
+    substeps = plic_detail::substep_count(max_cfl);
   }
-  if (max_cfl == 0.0) return;
-
-  constexpr double max_substep_cfl = 0.25;
-  const int substeps =
-      std::max(1, static_cast<int>(std::ceil(max_cfl / max_substep_cfl)));
   const double sub_dt = double(dt) / double(substeps);
   const double dt_over_h = sub_dt / h;
 
@@ -652,9 +654,17 @@ void advect_volume_fraction_plic(Field3D &volume_fraction,
       c_ref[idx] = (div_free[idx] && f[idx] > 0.5) ? 1.0 : 0.0;
     std::vector<double> carry(count, 0.0);
 
-    const int first_axis = (step_index + sub) % 3;
-    for (int s = 0; s < 3; ++s) {
-      const int axis = (first_axis + s) % 3;
+    std::array<int, 3> axis_order{};
+    if (split_owned) {
+      // Run x first while both peers hold identical 2-cell halos across the
+      // seam, then alternate y/z order.
+      axis_order = ((step_index + sub) % 2 == 0) ? std::array{0, 1, 2}
+                                                 : std::array{0, 2, 1};
+    } else {
+      const int first_axis = (step_index + sub) % 3;
+      axis_order = {first_axis, (first_axis + 1) % 3, (first_axis + 2) % 3};
+    }
+    for (int axis : axis_order) {
       for (std::size_t idx = 0; idx < count; ++idx)
         f_field.values[idx] = static_cast<float>(f[idx]);
 
@@ -768,46 +778,51 @@ void advect_volume_fraction_plic(Field3D &volume_fraction,
     }
 
     // Conservatively redistribute any residual substep overshoot/undershoot
-    // outward ring-by-ring via BFS until absorbed by nearest unsaturated cells,
-    // guaranteeing exact volume conservation even in pinched wall/air pockets.
+    // outward ring-by-ring via BFS within [x_lo, x_hi) until absorbed by
+    // nearest unsaturated cells, guaranteeing exact owned-volume conservation.
     const std::array<int, 6> nb_offsets{-1, 1, -nx, nx, -nx * ny, nx * ny};
-    for (std::size_t seed = 0; seed < count; ++seed) {
-      double rem = carry[seed];
-      if (std::abs(rem) <= kZeroTol) continue;
-      std::vector<uint8_t> visited(count, 0);
-      std::vector<std::size_t> ring{seed};
-      visited[seed] = 1;
-      const bool positive = rem > 0.0;
-      double remaining = std::abs(rem);
-      while (remaining > kZeroTol && !ring.empty()) {
-        std::vector<std::size_t> next_ring;
-        double capacity = 0.0;
-        for (std::size_t c : ring) {
-          const int i = int(c % nx);
-          const int j = int((c / nx) % ny);
-          const int k = int(c / (nx * ny));
-          const std::array<bool, 6> valid{i > 0,      i + 1 < nx, j > 0,
-                                          j + 1 < ny, k > 0,      k + 1 < nz};
-          for (int d = 0; d < 6; ++d) {
-            if (!valid[d]) continue;
-            const std::size_t nb = c + nb_offsets[d];
-            if (visited[nb]) continue;
-            visited[nb] = 1;
-            next_ring.push_back(nb);
-            capacity += positive ? (1.0 - f[nb]) : f[nb];
+    for (int sk = 0; sk < nz; ++sk) {
+      for (int sj = 0; sj < ny; ++sj) {
+        for (int si = x_lo; si < x_hi; ++si) {
+          const std::size_t seed = cells.index(si, sj, sk);
+          double rem = carry[seed];
+          if (std::abs(rem) <= kZeroTol) continue;
+          std::vector<uint8_t> visited(count, 0);
+          std::vector<std::size_t> ring{seed};
+          visited[seed] = 1;
+          const bool positive = rem > 0.0;
+          double remaining = std::abs(rem);
+          while (remaining > kZeroTol && !ring.empty()) {
+            std::vector<std::size_t> next_ring;
+            double capacity = 0.0;
+            for (std::size_t c : ring) {
+              const int i = int(c % nx);
+              const int j = int((c / nx) % ny);
+              const int k = int(c / (nx * ny));
+              const std::array<bool, 6> valid{
+                  i > x_lo, i + 1 < x_hi, j > 0, j + 1 < ny, k > 0, k + 1 < nz};
+              for (int d = 0; d < 6; ++d) {
+                if (!valid[d]) continue;
+                const std::size_t nb = c + nb_offsets[d];
+                if (visited[nb]) continue;
+                visited[nb] = 1;
+                next_ring.push_back(nb);
+                capacity += positive ? (1.0 - f[nb]) : f[nb];
+              }
+            }
+            if (capacity > kZeroTol) {
+              const double take = std::min(remaining, capacity);
+              const double scale = take / capacity;
+              for (std::size_t nb : next_ring) {
+                const double room = positive ? (1.0 - f[nb]) : f[nb];
+                f[nb] = std::clamp(
+                    f[nb] + (positive ? 1.0 : -1.0) * scale * room, 0.0, 1.0);
+              }
+              remaining -= take;
+            }
+            ring = std::move(next_ring);
           }
         }
-        if (capacity > kZeroTol) {
-          const double take = std::min(remaining, capacity);
-          const double scale = take / capacity;
-          for (std::size_t nb : next_ring) {
-            const double room = positive ? (1.0 - f[nb]) : f[nb];
-            f[nb] = std::clamp(f[nb] + (positive ? 1.0 : -1.0) * scale * room,
-                               0.0, 1.0);
-          }
-          remaining -= take;
-        }
-        ring = std::move(next_ring);
       }
     }
   }

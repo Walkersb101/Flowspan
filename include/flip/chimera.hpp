@@ -2,6 +2,7 @@
 
 #include <array>
 #include <cstddef>
+#include <functional>
 #include <memory>
 #include <vector>
 
@@ -49,8 +50,8 @@ struct ChimeraWindowStats {
 
 // Static overset (Chimera) coupled FLIP simulation with an arbitrary number of
 // overlapping domains, each with its own static rigid transform and integer
-// substep count per coupling window. Lower domain indices have ownership
-// priority in overlap regions.
+// substep count per coupling window. Finer domains own overlap regions,
+// with ties resolved by lower domain index.
 class ChimeraSimulation {
  public:
   explicit ChimeraSimulation(std::vector<ChimeraDomainSpec> specs,
@@ -70,6 +71,16 @@ class ChimeraSimulation {
                         std::array<float, 3> local_size,
                         std::array<int, 3> samples,
                         std::array<float, 3> world_velocity = {0, 0, 0});
+
+  // Initialize PLIC volume fraction across all domains using 2x2x2 sub-cell
+  // quadrature of a world-space liquid indicator (supports rotated & nested
+  // Chimera geometries).
+  void initialize_volume_fraction(
+      const std::function<bool(std::array<float, 3>)> &inside_world);
+
+  // Total liquid volume (m^3) weighted by 2x2x2 sub-cell ownership.
+  // The quadrature resolves aligned 2:1 patch boundaries exactly.
+  double total_volume_m3() const;
 
   ChimeraWindowStats step_window(float window_dt);
 

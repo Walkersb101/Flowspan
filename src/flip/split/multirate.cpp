@@ -5,7 +5,10 @@
 #include <numeric>
 #include <utility>
 
+#include "../deposited_mass_projection.hpp"
+#include "../plic_advection.hpp"
 #include "../step_stages.hpp"
+#include "flip/plic.hpp"
 #include "flip/timestep_blend.hpp"
 #include "geometry.hpp"
 #include "halo.hpp"
@@ -118,14 +121,63 @@ void copy_prepared_grid(MacGrid &dst, const MacGrid &src) {
   dst.phi.values = src.phi.values;
   dst.volume_fraction.values = src.volume_fraction.values;
 }
+
+void sync_vof_halo_in_process(MacGrid &dst, const MacGrid &src, bool dst_left) {
+  const int n = dst.cells.ny;
+  const int half = n / 2;
+  const int src_first = dst_left ? halo : half - halo;
+  const int dst_first = dst_left ? half : 0;
+  for (int k = 0; k < n; ++k)
+    for (int j = 0; j < n; ++j)
+      for (int off = 0; off < halo; ++off)
+        dst.volume_fraction(dst_first + off, j, k) =
+            src.volume_fraction(src_first + off, j, k);
+}
+
+void sync_velocity_halo_in_process(MacGrid &dst, const MacGrid &src,
+                                   bool dst_left) {
+  const int n = dst.cells.ny;
+  const int half = n / 2;
+  const auto copy_field = [&](Field3D &d, const Field3D &s, bool normal) {
+    const int src_first = dst_left ? halo + normal : half - halo;
+    const int dst_first = dst_left ? half + normal : 0;
+    const int count = halo + (!dst_left && normal);
+    for (int k = 0; k < d.lattice.nz; ++k)
+      for (int j = 0; j < d.lattice.ny; ++j)
+        for (int off = 0; off < count; ++off)
+          d(dst_first + off, j, k) = s(src_first + off, j, k);
+  };
+  copy_field(dst.velocity.u, src.velocity.u, true);
+  copy_field(dst.velocity.v, src.velocity.v, false);
+  copy_field(dst.velocity.w, src.velocity.w, false);
+}
 }  // namespace
 
 MultirateSimulation::MultirateSimulation(int resolution)
     : domains{std::make_unique<LocalDomain>(true, resolution),
               std::make_unique<LocalDomain>(false, resolution)} {}
 
+void MultirateSimulation::set_transfer_mode(TransferMode mode) {
+  domains[0]->set_transfer_mode(mode);
+  domains[1]->set_transfer_mode(mode);
+}
+
+void MultirateSimulation::initialize_volume_fraction(
+    std::array<float, 3> box_min, std::array<float, 3> box_max) {
+  domains[0]->initialize_volume_fraction(box_min, box_max);
+  domains[1]->initialize_volume_fraction(box_min, box_max);
+}
+
+void MultirateSimulation::initialize_volume_fraction(
+    const std::function<double(double, double)> &surface_y) {
+  domains[0]->initialize_volume_fraction(surface_y);
+  domains[1]->initialize_volume_fraction(surface_y);
+}
+
 void MultirateSimulation::reset(const Particles &particles) {
+  const auto mode = transfer_mode();
   MultirateSimulation next(domains[0]->resolution());
+  next.set_transfer_mode(mode);
   for (auto &domain : next.domains) domain->reset(particles);
   domains.swap(next.domains);
   time = 0;
@@ -134,12 +186,27 @@ void MultirateSimulation::reset(const Particles &particles) {
 void MultirateSimulation::prepare_projection(LocalDomain &local,
                                              const LocalDomain &peer) {
   auto &sim = local.simulation;
+  const auto saved_vof = sim.grid.volume_fraction.values;
   const auto ghosts = nearby_markers(peer.particles(), peer.ids(), peer.is_left,
                                      sim.grid.cells.spacing);
   const auto deposits =
       deposition_markers(local.particles(), local.ids(), ghosts, local.is_left);
   sim.grid.clear();
+  sim.grid.volume_fraction.values = saved_vof;
   sim.scatter_particles(deposits);
+  const bool use_plic =
+      sim.transfer_mode == TransferMode::apic &&
+      (std::ranges::any_of(sim.grid.volume_fraction.values,
+                           [](float f) { return f > 0.0f; }) ||
+       std::ranges::any_of(peer.simulation.grid.volume_fraction.values,
+                           [](float f) { return f > 0.0f; }));
+  if (use_plic) {
+    sync_vof_halo_in_process(sim.grid, peer.simulation.grid, local.is_left);
+    std::vector<PlicPlane> planes;
+    reconstruct_plic(sim.grid.volume_fraction, planes, sim.grid.phi,
+                     sim.grid.cell_types);
+    fill_unsupported_active_faces(sim.grid, 2);
+  }
   sim.grid.enforce_walls();
   save_pre_force_velocity(sim.grid);
 }
@@ -206,6 +273,15 @@ MultirateWindowResult MultirateSimulation::advance(double duration_seconds,
       enforce_zero_sum(velocity);
     }
   }
+  const bool use_plic =
+      transfer_mode() == TransferMode::apic &&
+      (std::ranges::any_of(start[0]->simulation.grid.volume_fraction.values,
+                           [](float f) { return f > 0.0f; }) ||
+       std::ranges::any_of(start[1]->simulation.grid.volume_fraction.values,
+                           [](float f) { return f > 0.0f; }));
+  if (pressure_density(transfer_mode()) == PressureDensity::uniform)
+    reference_mass = 1.0;
+
   Domains trial{std::make_unique<LocalDomain>(*start[0]),
                 std::make_unique<LocalDomain>(*start[1])};
   std::array<std::vector<float>, 2> before_x, advected_x;
@@ -259,8 +335,14 @@ MultirateWindowResult MultirateSimulation::advance(double duration_seconds,
         auto &cached_pressure = previous_pressure[side][step_index];
         const bool warm_start = !cached_pressure.empty();
         if (warm_start) sim.grid.pressure.values = cached_pressure;
+        std::vector<PlicPlane> plic_planes;
+        if (use_plic) {
+          reconstruct_plic(sim.grid.volume_fraction, plic_planes, sim.grid.phi,
+                           sim.grid.cell_types);
+        }
         auto projected = project_with_seam_velocity(
-            sim.grid, local.is_left, dt, velocity, reference_mass, warm_start);
+            sim.grid, local.is_left, dt, velocity, reference_mass, warm_start,
+            sim.transfer_mode, plic_planes);
         trial_sealed |= projected.sealed;
         result.max_divergence =
             std::max(result.max_divergence, projected.max_divergence);
@@ -271,6 +353,7 @@ MultirateWindowResult MultirateSimulation::advance(double duration_seconds,
           }
           return result;
         }
+        if (use_plic) extrapolate_air_velocity(sim.grid, 2);
         cached_pressure = sim.grid.pressure.values;
         traces[side].push_back(std::move(projected));
       }
@@ -289,14 +372,39 @@ MultirateWindowResult MultirateSimulation::advance(double duration_seconds,
       const double segment_end =
           std::min(schedules[0][intervals[i].step[0]].end_seconds,
                    schedules[1][intervals[i].step[1]].end_seconds);
+      const float seg_dt = static_cast<float>(segment_end - segment_start);
+      if (use_plic && seg_dt > 0.0f) {
+        auto &left_grid = trial[0]->simulation.grid;
+        auto &right_grid = trial[1]->simulation.grid;
+        sync_velocity_halo_in_process(left_grid, right_grid, true);
+        sync_velocity_halo_in_process(right_grid, left_grid, false);
+        const double global_max_cfl =
+            std::max(plic_detail::max_face_cfl(left_grid.velocity, seg_dt,
+                                               left_grid.cells.spacing),
+                     plic_detail::max_face_cfl(right_grid.velocity, seg_dt,
+                                               right_grid.cells.spacing));
+        const int substeps = plic_detail::substep_count(global_max_cfl);
+        const float sub_dt = seg_dt / static_cast<float>(substeps);
+        for (int sub = 0; sub < substeps; ++sub) {
+          sync_vof_halo_in_process(left_grid, right_grid, true);
+          sync_vof_halo_in_process(right_grid, left_grid, false);
+          const int sweep_idx = static_cast<int>(i) + sub;
+          advect_volume_fraction_plic(left_grid.volume_fraction,
+                                      left_grid.velocity, sub_dt, sweep_idx, 0,
+                                      half, /*forced_substeps=*/1);
+          advect_volume_fraction_plic(right_grid.volume_fraction,
+                                      right_grid.velocity, sub_dt, sweep_idx,
+                                      halo, halo + half,
+                                      /*forced_substeps=*/1);
+        }
+      }
       // Handoff is at a common advection boundary. A marker gets a FLIP
       // velocity update only when its current owner's next local step begins.
       for (int side = 0; side < 2; ++side)
         before_x[side].assign(trial[side]->particles().x.begin(),
                               trial[side]->particles().x.end());
       for (auto &local : trial) {
-        local->simulation.advect_particles(
-            static_cast<float>(segment_end - segment_start));
+        local->simulation.advect_particles(seg_dt);
       }
       bool any_crossing = false;
       for (int side = 0; side < 2 && !any_crossing; ++side) {

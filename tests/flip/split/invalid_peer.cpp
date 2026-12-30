@@ -4,6 +4,7 @@
 #include <cstring>
 #include <functional>
 #include <limits>
+#include <numeric>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -11,6 +12,7 @@
 #include "../../../src/flip/split/markers.hpp"
 #include "../../../src/flip/split/projection.hpp"
 #include "flip/split.hpp"
+#include "sync/in_process.hpp"
 
 namespace {
 
@@ -222,4 +224,99 @@ TEST_CASE(
   // Retry using the same endpoint after removing the diagnostics fault.
   fail_diagnostics = false;
   CHECK_NOTHROW(domain.step(0.01f, peer));
+}
+
+TEST_CASE("Split rejects mismatched transfer modes before exchanging markers",
+          "[split][invalid-peer]") {
+  flip::LocalDomain left(true, 8), right(false, 8);
+  left.set_transfer_mode(flip::TransferMode::apic);
+  left.initialize_volume_fraction({0, 0, 0}, {0.5f, 0.5f, 1});
+  const auto before = left.volume_fraction().values;
+  const auto step = [&] {
+    sim::sync::run_in_process([&](auto &peer) { left.step(0.01f, peer); },
+                              [&](auto &peer) { right.step(0.01f, peer); });
+  };
+  CHECK_THROWS_WITH(step(), "Split peers have different transfer modes");
+  CHECK(left.volume_fraction().values == before);
+  right.set_transfer_mode(flip::TransferMode::apic);
+  CHECK_NOTHROW(step());
+}
+
+TEST_CASE("Split restores VOF after a fault following the first halo write",
+          "[split][invalid-peer]") {
+  flip::LocalDomain domain(true, 8);
+  domain.set_transfer_mode(flip::TransferMode::apic);
+  domain.reset(particle());
+  const auto before = domain.volume_fraction().values;
+  int velocity_swaps = 0;
+  ControlledPeer peer;
+  peer.inject = [&](Stage stage, auto &payload) {
+    if (stage == Stage::convergence && payload.size() == 2) {
+      payload[1] = std::byte{1};  // Advertise a wet peer.
+    } else if (stage == Stage::particles) {
+      payload.clear();  // The peer has no markers.
+    } else if (stage == Stage::velocity) {
+      if (++velocity_swaps == 1) {
+        // First VOF exchange wets the dry endpoint's halo.
+        const std::vector<float> wet(payload.size() / sizeof(float), 1.0f);
+        std::memcpy(payload.data(), wet.data(), payload.size());
+        return;
+      }
+      const auto &f = domain.volume_fraction().values;
+      if (std::accumulate(f.begin(), f.end(), 0.0) <= 0.0)
+        throw std::runtime_error("VOF halo was not updated before fault");
+      throw std::runtime_error("Injected early halo failure");
+    }
+  };
+  CHECK_THROWS_WITH(domain.step(0.01f, peer), "Injected early halo failure");
+  CHECK(domain.volume_fraction().values == before);
+  CHECK(domain.particles().x == std::vector{0.25f});
+  CHECK(domain.ids() == std::vector<std::uint64_t>{0});
+}
+
+TEST_CASE(
+    "Split preserves every APIC affine component in reset and seam packets",
+    "[split][apic]") {
+  auto global = particle(0.49f);
+  const std::array affine{1.0f,  -2.0f, 3.0f,  -4.0f, 5.0f,
+                          -6.0f, 7.0f,  -8.0f, 9.0f};
+  const std::array columns{&global.c_ux, &global.c_uy, &global.c_uz,
+                           &global.c_vx, &global.c_vy, &global.c_vz,
+                           &global.c_wx, &global.c_wy, &global.c_wz};
+  for (std::size_t c = 0; c < affine.size(); ++c) (*columns[c])[0] = affine[c];
+  const auto stored_affine = [](const sim::Particles &p) {
+    return std::array{p.c_ux.at(0), p.c_uy.at(0), p.c_uz.at(0),
+                      p.c_vx.at(0), p.c_vy.at(0), p.c_vz.at(0),
+                      p.c_wx.at(0), p.c_wy.at(0), p.c_wz.at(0)};
+  };
+
+  flip::LocalDomain donor(true, 8);
+  donor.set_transfer_mode(flip::TransferMode::apic);
+  donor.reset(global);
+  REQUIRE(stored_affine(donor.particles()) == affine);
+
+  const auto halo =
+      nearby_markers(donor.particles(), donor.ids(), true, 0.125f);
+  REQUIRE(halo.size() == 1);
+  CHECK(stored_affine(deposition_markers({}, {}, halo, false)) == affine);
+  auto invalid = halo.front();
+  invalid.affine[8] = not_a_number;
+  CHECK_THROWS_AS(deposition_markers({}, {}, std::array{invalid}, false),
+                  std::runtime_error);
+
+  auto crossed = donor.particles();
+  crossed.x[0] = 0.51f;
+  MarkerMigration left, right;
+  sim::sync::run_in_process(
+      [&](auto &peer) {
+        sim::sync::StepExchange exchange(peer, 0, true);
+        left = migrate_markers(crossed, donor.ids(), true, exchange);
+      },
+      [&](auto &peer) {
+        sim::sync::StepExchange exchange(peer, 0, false);
+        right = migrate_markers({}, {}, false, exchange);
+      });
+  CHECK(left.particles.size() == 0);
+  REQUIRE(right.ids == std::vector<std::uint64_t>{0});
+  CHECK(stored_affine(right.particles) == affine);
 }

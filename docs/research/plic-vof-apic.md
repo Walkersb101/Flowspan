@@ -249,3 +249,27 @@ Each stage must pass its isolated reference checks before starting the next.
   interpolation with measured volume error for rotated/nested Chimera fringes,
   then verify hydrostatic rest and wave propagation across rotated/nested
   Chimera (in-process and MPI).
+
+#### Stage 2.4 review verification
+
+- An 8³ split tank with a 2 m/s liquid block and a 0.08 s window lost
+  2.00% of its volume at 1:2 time stepping. Both sides now choose one
+  substep schedule and refresh their two-cell fraction halos before each
+  sweep. Relative volume drift is `1.55e-8`, with peak projected divergence
+  `8.58e-6 s⁻¹`. Equal-step split uses the same CFL rule and one forced PLIC
+  sweep per halo exchange.
+- A fine 2:1 patch overlapping the interior of a 0.625 m-deep pool produced
+  `0.946 m/s` after ten windows when the coarse grid had a hole in its
+  fraction field. Restoring the full fraction field removed the coarse
+  motion, while interpolation across air samples left a `0.026 m/s` fine
+  speed. Interpolating wet pressure relative to the affine hydrostatic
+  pressure reduced the peak face speed across both grids to `1.17e-6 m/s`
+  over 12 windows in-process and in a separate two-rank MPI run. The filled
+  1 m³ partial-overlap fixture measures exactly `1.0 m³` with 2×2×2 ownership
+  quadrature.
+- Open-fringe markers now deposit a bounded estimate of one eighth of a donor
+  cell volume each, scaled by the donor-to-receiver cell volume ratio. This
+  wets an abutting dry grid and lets the receiver advect its fraction field in
+  the next window. The abutting fixture receives 144 markers and gains
+  `0.03125 m³` in the first window. The donor keeps its PLIC volume in this
+  estimate. A conservative donor-to-receiver geometric remap remains open.

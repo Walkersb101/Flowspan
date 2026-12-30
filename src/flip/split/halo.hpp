@@ -15,6 +15,8 @@ void visit_columns(int first, int count, const sim::Lattice3D &lattice,
 
 void exchange_masks(MacGrid &grid, bool left,
                     sim::sync::StepExchange &exchange);
+void exchange_volume_fraction(MacGrid &grid, bool left,
+                              sim::sync::StepExchange &exchange);
 double exchange_velocity(MacGrid &grid, bool left,
                          sim::sync::StepExchange &exchange);
 

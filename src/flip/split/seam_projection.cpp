@@ -10,7 +10,8 @@ namespace flip::split_detail {
 
 SeamProjectionResult project_with_seam_velocity(
     MacGrid &grid, bool left, float dt, std::span<const float> seam_velocity,
-    double reference_mass, bool warm_start) {
+    double reference_mass, bool warm_start, TransferMode transfer,
+    std::span<const PlicPlane> planes) {
   const int n = grid.cells.ny;
   const int half = n / 2;
   const float h = grid.cells.spacing;
@@ -46,7 +47,9 @@ SeamProjectionResult project_with_seam_velocity(
       for (int i = begin; i < end && result.sealed; ++i)
         result.sealed =
             grid.cell_types[grid.cells.index(i, j, k)] == CellType::fluid;
-  if (!project_deposited_mass(grid, dt, begin, end, reference_mass, warm_start))
+  const auto density = pressure_density(transfer);
+  if (!project_deposited_mass(grid, dt, begin, end, reference_mass, warm_start,
+                              {}, density, planes))
     return result;
   for (float divergence : grid.divergence.values)
     result.max_divergence =
@@ -63,16 +66,34 @@ SeamProjectionResult project_with_seam_velocity(
       const bool other_wet = grid.cell_types[other] == CellType::fluid;
       double distance_fraction = 1.0;
       if (result.wet[face] != other_wet) {
-        const float own_phi = grid.phi(cell, j, k);
-        const float other_phi = grid.phi.values[other];
-        distance_fraction = result.wet[face]
-                                ? ghost_fluid_theta(own_phi, other_phi)
-                                : ghost_fluid_theta(other_phi, own_phi);
+        if (!planes.empty()) {
+          constexpr double plic_theta_min = 0.2;
+          const auto own_idx = grid.cells.index(cell, j, k);
+          const int dir = left ? 1 : -1;
+          distance_fraction =
+              result.wet[face]
+                  ? plic_face_theta(
+                        planes[own_idx], grid.volume_fraction.values[own_idx],
+                        planes[other], grid.volume_fraction.values[other], 0,
+                        dir, plic_theta_min)
+                  : plic_face_theta(
+                        planes[other], grid.volume_fraction.values[other],
+                        planes[own_idx], grid.volume_fraction.values[own_idx],
+                        0, -dir, plic_theta_min);
+        } else {
+          const float own_phi = grid.phi(cell, j, k);
+          const float other_phi = grid.phi.values[other];
+          distance_fraction = result.wet[face]
+                                  ? ghost_fluid_theta(own_phi, other_phi)
+                                  : ghost_fluid_theta(other_phi, own_phi);
+        }
       }
       // Share the total face resistance equally between the two traces.
       // At a wet-air face, use the same distance to atmospheric pressure
       // as the unsplit pressure stencil.
-      const double mass = projection_face_mass(grid.weight.u(seam, j, k));
+      const double mass = density == PressureDensity::uniform
+                              ? 1.0
+                              : projection_face_mass(grid.weight.u(seam, j, k));
       const double jump = (left ? 1. : -1.) *
                           (double(tentative_seam[face]) - seam_velocity[face]) *
                           (h * distance_fraction * mass) /
