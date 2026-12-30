@@ -5,10 +5,12 @@
 #include <cmath>
 #include <cstddef>
 #include <stdexcept>
+#include <utility>
 #include <vector>
 
 #include "deposited_mass_projection.hpp"
 #include "flip/chimera.hpp"
+#include "flip/plic.hpp"
 #include "flip/vorticity.hpp"
 #include "sim/sampling.hpp"
 #include "step_stages.hpp"
@@ -24,8 +26,10 @@ inline constexpr double faces_per_cell = 6.0;
 // receiving domain box.
 inline constexpr float handoff_clamp_epsilon_cells = 1e-4f;
 // Packed world-space marker payload: {x, y, z, vx, vy, vz, c_u[0..2],
-// c_v[0..2], c_w[0..2]}.
-inline constexpr std::size_t marker_packet_floats = 15;
+// c_v[0..2], c_w[0..2], liquid volume in donor-cell units}.
+inline constexpr std::size_t marker_packet_floats = 16;
+// A fringe marker represents one of eight samples per donor cell.
+inline constexpr float fringe_marker_volume = 1.0f / 8.0f;
 // Convergence reduction payload: {max_velocity_change, max_pressure_jump,
 // wet_state_changed}.
 inline constexpr std::size_t convergence_metric_count = 3;
@@ -97,6 +101,56 @@ inline float sample_cell_centered_local(const Field3D &field,
                         y.fraction, z.fraction);
 }
 
+inline float sample_fringe_pressure(const Field3D &pressure,
+                                    std::array<float, 3> position,
+                                    std::span<const CellType> cell_types,
+                                    std::array<float, 3> gravity) {
+  if (cell_types.empty()) return sample_cell_centered_local(pressure, position);
+  const auto &lat = pressure.lattice;
+  const float h = lat.spacing;
+  std::array<sim::AxisStencil, 3> stencil;
+  const std::array dims{lat.nx, lat.ny, lat.nz};
+  std::array<int, 3> containing_cell;
+  for (int axis = 0; axis < 3; ++axis) {
+    const float offset = (position[axis] - lat.origin[axis]) / h;
+    stencil[axis] = sim::clamped_axis(offset - half_cell, dims[axis]);
+    containing_cell[axis] =
+        std::clamp(static_cast<int>(offset), 0, dims[axis] - 1);
+  }
+  if (cell_types[lat.index(containing_cell[0], containing_cell[1],
+                           containing_cell[2])] != CellType::fluid)
+    return 0.0f;
+
+  // Interpolate the pressure relative to the hydrostatic field. Extending
+  // each wet sample by dp/dx = gravity preserves an affine hydrostatic
+  // pressure even at a free surface, where air cells store zero pressure.
+  double sum = 0.0, total_weight = 0.0;
+  for (int k = 0; k < 2; ++k) {
+    for (int j = 0; j < 2; ++j) {
+      for (int i = 0; i < 2; ++i) {
+        const std::array corners{i, j, k};
+        std::array<int, 3> cell;
+        double weight = 1.0;
+        for (int axis = 0; axis < 3; ++axis) {
+          const auto [lower, fraction] = stencil[axis];
+          cell[axis] = std::min(lower + corners[axis], dims[axis] - 1);
+          weight *= corners[axis] ? fraction : 1.0 - fraction;
+        }
+        const auto idx = lat.index(cell[0], cell[1], cell[2]);
+        if (cell_types[idx] != CellType::fluid) continue;
+        const auto center = lat.position(cell[0], cell[1], cell[2],
+                                         {half_cell, half_cell, half_cell});
+        double value = pressure.values[idx];
+        for (int axis = 0; axis < 3; ++axis)
+          value += double(gravity[axis]) * (position[axis] - center[axis]);
+        sum += weight * value;
+        total_weight += weight;
+      }
+    }
+  }
+  return static_cast<float>(sum / total_weight);
+}
+
 inline Field3D &face_field(sim::StaggeredFaces &faces, int axis) {
   if (axis == 0) return faces.u;
   if (axis == 1) return faces.v;
@@ -160,6 +214,30 @@ inline bool inside_box(const ChimeraDomainSpec &spec,
          local[1] <= lat.origin[1] + ly - margin &&
          local[2] >= lat.origin[2] + margin &&
          local[2] <= lat.origin[2] + lz - margin;
+}
+
+inline bool has_plic_volume(const Simulation &sim) {
+  return sim.transfer_mode == TransferMode::apic &&
+         std::ranges::any_of(sim.grid.volume_fraction.values,
+                             [](float f) { return f > 0.0f; });
+}
+
+inline void deposit_fringe_volume(Field3D &f, std::array<float, 3> pos,
+                                  float donor_spacing,
+                                  float donor_cell_fraction) {
+  if (donor_cell_fraction == 0.0f) return;
+  const auto &lat = f.lattice;
+  const auto cell = [&](int axis, int count) {
+    return std::clamp(
+        static_cast<int>((pos[axis] - lat.origin[axis]) / lat.spacing), 0,
+        count - 1);
+  };
+  // Convert from donor cell volumes to receiver cell volumes. This marker
+  // estimate wets the receiver. PLIC here computes only interior face fluxes.
+  const double ratio = double(donor_spacing) / lat.spacing;
+  const double incoming = donor_cell_fraction * ratio * ratio * ratio;
+  auto &frac = f(cell(0, lat.nx), cell(1, lat.ny), cell(2, lat.nz));
+  frac = static_cast<float>(std::clamp(double(frac) + incoming, 0.0, 1.0));
 }
 
 inline double mean_wet_mass(const MacGrid &grid) {
@@ -273,26 +351,51 @@ inline void run_chimera_substep(
   const auto &local_spec = all_specs[domain_index];
   auto &grid = sim.grid;
   if (sim.particles.size() == 0) {
+    auto volume_fraction = std::move(grid.volume_fraction.values);
     grid.clear();
+    grid.volume_fraction.values = std::move(volume_fraction);
     return;
   }
   const auto &lat = grid.cells;
   const int nx = lat.nx, ny = lat.ny, nz = lat.nz;
 
   // 1. Particle-to-grid transfer in local frame + snapshot pre-force velocity.
+  const bool use_plic = has_plic_volume(sim);
+  std::vector<PlicPlane> plic_planes;
   sim.transfer_particles_to_grid();
+  if (use_plic) {
+    reconstruct_plic(grid.volume_fraction, plic_planes, grid.phi,
+                     grid.cell_types);
+    fill_unsupported_active_faces(grid, 2);
+  }
   save_pre_force_velocity(grid);
 
   // 2. Apply world gravity rotated into this domain's local frame.
   const auto g_local =
       local_spec.transform.vector_to_local(options.world_gravity);
+  const std::array<int, 3> cell_strides{1, nx, nx * ny};
   for (int axis = 0; axis < 3; ++axis) {
     const float g_dt = g_local[axis] * dt;
     if (g_dt == 0.0f) continue;
     auto &vel = face_field(grid.velocity, axis);
     const auto &wt = face_field(grid.weight, axis);
-    for (std::size_t idx = 0; idx < vel.values.size(); ++idx)
-      if (wt.values[idx] > 0.0f) vel.values[idx] += g_dt;
+    if (!use_plic) {
+      for (std::size_t idx = 0; idx < vel.values.size(); ++idx)
+        if (wt.values[idx] > 0.0f) vel.values[idx] += g_dt;
+    } else {
+      const int stride = cell_strides[axis];
+      for (int k = (axis == 2); k < nz; ++k) {
+        for (int j = (axis == 1); j < ny; ++j) {
+          for (int i = (axis == 0); i < nx; ++i) {
+            const auto cell = grid.pressure.index(i, j, k);
+            if (grid.cell_types[cell] == CellType::fluid ||
+                grid.cell_types[cell - stride] == CellType::fluid ||
+                wt(i, j, k) > 0.0f)
+              vel(i, j, k) += g_dt;
+          }
+        }
+      }
+    }
   }
 
   // 2b. Optional vorticity confinement on interior fluid cells.
@@ -339,11 +442,15 @@ inline void run_chimera_substep(
     const double ref_mass =
         density == PressureDensity::uniform ? 1.0 : mean_wet_mass(grid);
     if (!project_deposited_mass(grid, dt, 0, nx, ref_mass, warm_start,
-                                dirichlet_scratch, density))
+                                dirichlet_scratch, density, plic_planes))
       throw std::runtime_error("Chimera pressure projection did not converge");
   }
 
-  // 6. Grid-to-particle transfer and RK4 advection.
+  // 6. Grid-to-particle transfer, PLIC-VOF advection, and RK4 advection.
+  if (use_plic) {
+    extrapolate_air_velocity(grid, 2);
+    advect_volume_fraction_plic(grid.volume_fraction, grid.velocity, dt, 0);
+  }
   sim.transfer_grid_to_particles(sim.flip_ratio);
   sim.advect_particles(dt);
 

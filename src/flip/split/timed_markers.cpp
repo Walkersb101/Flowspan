@@ -60,9 +60,7 @@ TimedMigration migrate_timed_markers(MarkerAdvection left,
     const auto donor = from_left ? 0 : 1;
     const auto &step = steps[donor];
     const auto i = read[donor]++;
-    const auto &p = step.particles;
-    const Marker marker{step.ids[i], p.x[i],  p.y[i], p.z[i],
-                        p.vx[i],     p.vy[i], p.vz[i]};
+    const auto marker = marker_at(step.particles, i, step.ids[i]);
     const float start_x = step.start_x[i];
     const float end_x = step.advected_x[i];
 
@@ -73,7 +71,7 @@ TimedMigration migrate_timed_markers(MarkerAdvection left,
     if ((start_x < seam_x) != from_left || (end_x < seam_x) != to_left ||
         !std::isfinite(end_x) || !std::isfinite(marker.vx) ||
         !std::isfinite(marker.vy) || !std::isfinite(marker.vz) ||
-        (i > 0 && step.ids[i - 1] >= marker.id))
+        !finite_affine(marker) || (i > 0 && step.ids[i - 1] >= marker.id))
       throw std::invalid_argument("Invalid marker trajectory or ID order");
 
     if (to_left != from_left) {
@@ -87,13 +85,7 @@ TimedMigration migrate_timed_markers(MarkerAdvection left,
     auto &destination = *destinations[receiver];
     const auto j = write[receiver]++;
     destination.ids.push_back(marker.id);
-    auto &q = destination.particles;
-    q.x[j] = marker.x;
-    q.y[j] = marker.y;
-    q.z[j] = marker.z;
-    q.vx[j] = marker.vx;
-    q.vy[j] = marker.vy;
-    q.vz[j] = marker.vz;
+    store(destination.particles, j, marker);
   }
 
   std::ranges::sort(result.crossings, {}, [](const TimedCrossing &crossing) {

@@ -69,7 +69,7 @@ These establish stable, verified single-solver contracts and unblock
 downstream coupling. `ocean_core` and LBM driver parity are independent of
 PLIC-VOF and can run in parallel on separate branches.
 
-### 1.1 Bounded APIC Free-Surface Check *(Stages 2.1–2.3 Complete — Conservative PLIC-VOF + APIC)*
+### 1.1 Bounded APIC Free-Surface Check *(Complete — Conservative PLIC-VOF + APIC)*
 - [x] Reproduced `main` baseline (`0.50 m / 25.0 ms` fails at `9.90 s` / `7.116×`,
   `0.50 m / 12.5 ms` fails at `10.55 s` / `9.119×`, `0.25 m / 12.5 ms` passes
   at `1.556×`), closed the exact discrete work budget (`W_mismatch` from
@@ -90,10 +90,20 @@ PLIC-VOF and can run in parallel on separate branches.
   early and coarse `~0.075 s` late vs. linearized Airy) and removed
   `continue-on-error: true` from `numerical-acceptance` in
   `.github/workflows/ci.yml`.
-- [ ] **Stage 2.4a / 2.4b follow-up:** Wire composable PLIC-VOF stages into
-  aligned split/multirate (`halo = 2` already covers 3×3×3 Youngs normals and
-  1-cell VOF fluxes; flux-owned seam $Q_f$ exchange) and scope rotated/nested
-  Chimera fringe transfer.
+- [x] **Stage 2.4a aligned coupling integration:** Equal-step split (in-process
+  and MPI) and local multirate APIC use shared PLIC subcycling with a two-cell
+  fraction halo refreshed before each sweep. Regressions cover volume drift
+  below `1e-5` at high CFL, split mode agreement, rollback, and all nine affine
+  marker components through split and timed migration.
+- [x] **Stage 2.4b Chimera integration:** Local and MPI Chimera preserve VOF
+  in markerless grids and seed VOF in initially dry receivers on open-fringe
+  handoff. A partial 2:1 overlap reports exactly `1.0 m³` for a filled box,
+  and the nested hydrostatic pool stays below `1e-4 m/s` over 12 windows.
+  The rotated ramp stays within its speed bound.
+- [ ] **Conservative Chimera fringe remap:** The current handoff estimates
+  receiver wetting from markers. A donor-to-receiver volume balance for
+  moving liquid across nonmatching fringes remains open
+  ([plic-vof-apic.md](research/plic-vof-apic.md#stage-24-review-verification)).
 
 ### 1.2 LBM Driver Parity *(Independent; Scoped to Active Callers)*
 - [ ] Verify parity across the LBM driver modes actually used by `WindWater`

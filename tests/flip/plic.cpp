@@ -6,7 +6,12 @@
 #include <catch2/catch_test_macros.hpp>
 #include <cmath>
 #include <numbers>
+#include <numeric>
 #include <vector>
+
+#include "flip/chimera.hpp"
+#include "flip/multirate.hpp"
+#include "flip/split.hpp"
 
 namespace {
 
@@ -472,5 +477,219 @@ TEST_CASE(
     sim.transfer_mode = flip::TransferMode::apic;
     sim.step(0.05f);
     REQUIRE(sim.grid.volume_fraction.values == seeded_f);
+  }
+}
+
+TEST_CASE(
+    "Split and multirate PLIC-VOF APIC conserve volume across the seam and "
+    "replay cleanly",
+    "[flip][plic][split]") {
+  constexpr int resolution = 8;
+  constexpr float dt = 1.0f / 60.0f;
+
+  // 1. Equal-step split APIC hydrostatic rest and seam-crossing slosh.
+  {
+    flip::Simulation seed(resolution);
+    seed.reset({{0.0f, 0.0f, 0.0f}, {1.0f, 0.5f, 1.0f}, {}, {16, 8, 16}});
+
+    flip::SplitSimulation split(resolution);
+    split.set_transfer_mode(flip::TransferMode::apic);
+    split.reset(seed.particles);
+    split.initialize_volume_fraction({0.0f, 0.0f, 0.0f}, {1.0f, 0.5f, 1.0f});
+    const double v0 = split.total_volume();
+    for (int step = 0; step < 10; ++step) split.step(dt);
+    REQUIRE(std::abs(split.total_volume() - v0) / v0 < 1e-6);
+    REQUIRE(split.max_divergence() < 1e-3);
+  }
+
+  {
+    flip::Simulation seed(resolution);
+    seed.reset({{0.125f, 0.0f, 0.0f},
+                {0.5f, 0.625f, 1.0f},
+                {0.4f, 0.0f, 0.0f},
+                {8, 10, 16}});
+
+    flip::SplitSimulation split(resolution);
+    split.set_transfer_mode(flip::TransferMode::apic);
+    split.reset(seed.particles);
+    split.initialize_volume_fraction({0.125f, 0.0f, 0.0f},
+                                     {0.625f, 0.625f, 1.0f});
+    const double v0 = split.total_volume();
+    for (int step = 0; step < 15; ++step) split.step(dt);
+    REQUIRE(std::abs(split.total_volume() - v0) / v0 < 1e-5);
+    REQUIRE(split.max_divergence() < 1e-3);
+  }
+
+  // 2. Multirate 1:2 APIC window conservation + rejected-window rollback.
+  {
+    flip::Simulation seed(resolution);
+    seed.reset({{0.125f, 0.0f, 0.0f},
+                {0.625f, 0.5f, 1.0f},
+                {0.25f, 0.0f, 0.0f},
+                {10, 8, 16}});
+
+    flip::MultirateSimulation multirate(resolution);
+    multirate.set_transfer_mode(flip::TransferMode::apic);
+    multirate.reset(seed.particles);
+    multirate.initialize_volume_fraction({0.125f, 0.0f, 0.0f},
+                                         {0.75f, 0.5f, 1.0f});
+    const auto left_vof_before =
+        multirate.domain(true).volume_fraction().values;
+    const auto right_vof_before =
+        multirate.domain(false).volume_fraction().values;
+    const double v0 = multirate.total_volume();
+
+    // Force rejection with an impossibly tight tolerance (1 iteration).
+    const auto rejected =
+        multirate.advance(1.0 / 60.0, 1.0 / 60.0, 1.0 / 120.0, 1, 1e-12);
+    REQUIRE_FALSE(rejected.accepted);
+    REQUIRE(multirate.domain(true).volume_fraction().values == left_vof_before);
+    REQUIRE(multirate.domain(false).volume_fraction().values ==
+            right_vof_before);
+
+    // Accepted 1:2 multirate window must conserve total liquid volume.
+    const auto accepted =
+        multirate.advance(1.0 / 60.0, 1.0 / 60.0, 1.0 / 120.0, 48, 0.005);
+    REQUIRE(accepted.accepted);
+    REQUIRE(std::abs(multirate.total_volume() - v0) / v0 < 1e-5);
+  }
+}
+
+TEST_CASE("Multirate PLIC refreshes both seam halos at high CFL",
+          "[flip][plic][multirate]") {
+  constexpr int resolution = 8;
+  constexpr double window = 0.08;
+  constexpr float speed = 2.0f;
+  constexpr std::array<float, 3> lower{0.0625f, 0.0f, 0.125f};
+  constexpr std::array<float, 3> upper{0.4375f, 0.35f, 0.75f};
+  flip::Simulation seed(resolution);
+  seed.reset({lower, {0.375f, 0.35f, 0.625f}, {speed, 0.0f, 0.0f}, {8, 6, 10}});
+
+  flip::MultirateSimulation multirate(resolution);
+  multirate.set_transfer_mode(flip::TransferMode::apic);
+  multirate.reset(seed.particles);
+  multirate.initialize_volume_fraction(lower, upper);
+  const double initial = multirate.total_volume();
+  const auto result = multirate.advance(window, window, window / 2, 64, 0.005);
+  REQUIRE(result.accepted);
+  const double drift = std::abs(multirate.total_volume() - initial) / initial;
+  CAPTURE(drift, result.max_divergence);
+  CHECK(drift < 1e-5);
+  CHECK(multirate.domain(false).owned_volume() > 0.0);
+  CHECK(result.max_divergence < 1e-3);
+}
+
+TEST_CASE(
+    "Chimera counts partially covered coarse cells and retains markerless VOF",
+    "[flip][plic][chimera]") {
+  const auto identity = sim::RigidTransform3D::identity();
+  const flip::ChimeraDomainSpec coarse{sim::Lattice3D(4, 4, 4, 0.25f), identity,
+                                       1};
+  // Patch boundaries split coarse cells along all three axes.
+  const flip::ChimeraDomainSpec fine{
+      sim::Lattice3D(2, 3, 4, 0.125f, {0.125f, 0.375f, 0.125f}), identity, 2};
+  flip::ChimeraOptions opts;
+  opts.transfer_mode = flip::TransferMode::apic;
+  flip::ChimeraSimulation chimera(coarse, fine, opts);
+  chimera.initialize_volume_fraction([](auto) { return true; });
+  REQUIRE(std::ranges::all_of(chimera.domain(0).grid.volume_fraction.values,
+                              [](float f) { return f == 1.0f; }));
+  CHECK(chimera.total_volume_m3() == 1.0);
+  chimera.step_window(0.01f);
+  CHECK(chimera.total_volume_m3() == 1.0);
+}
+
+TEST_CASE(
+    "Chimera PLIC-VOF APIC holds hydrostatic rest over nested 2:1 overlap",
+    "[flip][plic][chimera]") {
+  constexpr float height = 0.625f;
+  constexpr float dt = 0.01f;
+  const auto specs = flip::make_nested_chimera_specs(
+      sim::Lattice3D(8, 8, 8, 0.125f), {0.25f, 0.25f, 0.25f},
+      {0.75f, 0.75f, 0.75f}, 2);
+  flip::ChimeraOptions opts;
+  opts.transfer_mode = flip::TransferMode::apic;
+  flip::ChimeraSimulation chimera(specs, opts);
+  REQUIRE(chimera.domain_count() == 2);
+  REQUIRE_FALSE(chimera.fringe_faces(1).empty());
+  chimera.seed_local_block(0, {0.0f, 0.0f, 0.0f}, {1.0f, height, 1.0f},
+                           {24, 16, 24});
+  chimera.initialize_volume_fraction([](auto p) { return p[1] < height; });
+  double peak_speed = 0.0;
+  REQUIRE(chimera.total_volume_m3() == double(height));
+  for (int step = 0; step < 12; ++step) {
+    const auto stats = chimera.step_window(dt);
+    CHECK(stats.converged);
+    for (int d = 0; d < 2; ++d) {
+      CHECK(stats.max_abs_divergence[d] < 5e-3f);
+      peak_speed =
+          std::max(peak_speed, max_face_speed(chimera.domain(d).grid.velocity));
+    }
+  }
+  CAPTURE(peak_speed, chimera.total_volume_m3());
+  CHECK(peak_speed < 1e-4);
+  CHECK(chimera.total_volume_m3() == Catch::Approx(height).epsilon(1e-6));
+  const auto point = std::array{0.46875f, 0.46875f, 0.46875f};
+  CHECK(chimera.sample_world_pressure(1, point) ==
+        Catch::Approx(9.81 * (height - point[1])).margin(1e-4));
+}
+
+TEST_CASE("Chimera APIC wets an abutting dry domain after open-fringe handoff",
+          "[flip][plic][chimera]") {
+  const auto identity = sim::RigidTransform3D::identity();
+  const flip::ChimeraDomainSpec left{sim::Lattice3D(4, 8, 8, 0.125f), identity,
+                                     1};
+  const flip::ChimeraDomainSpec right{
+      sim::Lattice3D(4, 8, 8, 0.125f, {0.5f, 0.0f, 0.0f}), identity, 2};
+  flip::ChimeraOptions opts;
+  opts.transfer_mode = flip::TransferMode::apic;
+  opts.world_gravity = {};
+  flip::ChimeraSimulation chimera(left, right, opts);
+  chimera.seed_local_block(0, {0.25f, 0.25f, 0.25f}, {0.25f, 0.5f, 0.5f},
+                           {8, 12, 12}, {1.0f, 0.0f, 0.0f});
+  flip::initialize_volume_fraction(chimera.domain(0).grid.volume_fraction,
+                                   {0.25f, 0.25f, 0.25f}, {0.5f, 0.75f, 0.75f});
+  const auto &receiver = chimera.domain(1).grid.volume_fraction.values;
+  REQUIRE(std::accumulate(receiver.begin(), receiver.end(), 0.0) == 0.0);
+  const auto initial_markers = chimera.total_particles();
+  const auto first = chimera.step_window(0.025f);
+  REQUIRE(first.markers_received[1] > 0);
+  const auto after_handoff = receiver;
+  CHECK(std::accumulate(receiver.begin(), receiver.end(), 0.0) > 0.0);
+  chimera.step_window(0.025f);
+  CHECK(receiver != after_handoff);
+  CHECK(std::accumulate(receiver.begin(), receiver.end(), 0.0) > 0.0);
+  CHECK(chimera.total_particles() == initial_markers);
+}
+
+TEST_CASE("Chimera PLIC-VOF APIC bounds speeds in a rotated ramp",
+          "[flip][plic][chimera]") {
+  constexpr float dt = 0.01f;
+  constexpr float h = 0.05f;
+  const float angle = -std::numbers::pi_v<float> / 4.0f;
+  flip::ChimeraDomainSpec bottom{sim::Lattice3D(24, 8, 8, h),
+                                 sim::RigidTransform3D::identity(), 2};
+  flip::ChimeraDomainSpec ramp{
+      sim::Lattice3D(8, 20, 8, h),
+      sim::RigidTransform3D::rotation_z(angle, {1.25f, 0.29f, 0.0f}), 1};
+  flip::ChimeraOptions opts;
+  opts.transfer_mode = flip::TransferMode::apic;
+  flip::ChimeraSimulation chimera(bottom, ramp, opts);
+  chimera.seed_local_block(1, {0.06f, 0.35f, 0.05f}, {0.28f, 0.40f, 0.30f},
+                           {8, 12, 8});
+  chimera.initialize_volume_fraction([&](std::array<float, 3> world_p) {
+    const auto lp = ramp.transform.point_to_local(world_p);
+    return lp[0] >= 0.06f && lp[0] <= 0.34f && lp[1] >= 0.35f &&
+           lp[1] <= 0.75f && lp[2] >= 0.05f && lp[2] <= 0.35f;
+  });
+  for (int step = 0; step < 10; ++step) {
+    const auto stats = chimera.step_window(dt);
+    REQUIRE(stats.max_abs_divergence[0] < 5e-3f);
+    REQUIRE(stats.max_abs_divergence[1] < 5e-3f);
+  }
+  for (std::size_t d = 0; d < chimera.domain_count(); ++d) {
+    const auto diag = chimera.domain(static_cast<int>(d)).diagnostics();
+    REQUIRE(std::isfinite(diag.max_speed));
+    REQUIRE(diag.max_speed < 5.0f);
   }
 }

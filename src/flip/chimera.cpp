@@ -94,6 +94,72 @@ void ChimeraSimulation::seed_local_block(int domain_index,
   }
 }
 
+namespace {
+
+template <class Predicate>
+double subcell_fraction(const ChimeraDomainSpec &spec, int i, int j, int k,
+                        const Predicate &include) {
+  constexpr int samples_per_axis = 2;
+  int count = 0;
+  for (int sk = 0; sk < samples_per_axis; ++sk) {
+    for (int sj = 0; sj < samples_per_axis; ++sj) {
+      for (int si = 0; si < samples_per_axis; ++si) {
+        const auto local_pos = spec.lattice.position(
+            i, j, k,
+            {(si + 0.5f) / samples_per_axis, (sj + 0.5f) / samples_per_axis,
+             (sk + 0.5f) / samples_per_axis});
+        count += include(spec.transform.point_to_world(local_pos));
+      }
+    }
+  }
+  return double(count) /
+         (samples_per_axis * samples_per_axis * samples_per_axis);
+}
+
+}  // namespace
+
+void ChimeraSimulation::initialize_volume_fraction(
+    const std::function<bool(std::array<float, 3>)> &inside_world) {
+  // Every solver needs the full liquid geometry for its pressure solve.
+  // Apply overlap ownership only when measuring the combined volume.
+  for (std::size_t d = 0; d < domains_.size(); ++d) {
+    auto &f = domains_[d]->grid.volume_fraction;
+    for (const auto [i, j, k] : f.cells())
+      f(i, j, k) = static_cast<float>(
+          subcell_fraction(specs_[d], i, j, k, inside_world));
+  }
+}
+
+double ChimeraSimulation::total_volume_m3() const {
+  double total = 0.0;
+  for (std::size_t d = 0; d < domains_.size(); ++d) {
+    const auto &f = domains_[d]->grid.volume_fraction;
+    const double h = f.lattice.spacing;
+    const double cell_vol = h * h * h;
+    std::vector<const ChimeraDomainSpec *> higher_priority;
+    for (std::size_t other = 0; other < specs_.size(); ++other) {
+      const auto &spec = specs_[other];
+      if (spec.lattice.spacing < h || (spec.lattice.spacing == h && other < d))
+        higher_priority.push_back(&spec);
+    }
+    const auto owned = [&](std::array<float, 3> world_pos) {
+      return std::ranges::none_of(higher_priority, [&](const auto *other) {
+        return chimera_detail::inside_box(
+            *other, other->transform.point_to_local(world_pos));
+      });
+    };
+    for (const auto [i, j, k] : f.cells()) {
+      const double frac = f(i, j, k);
+      if (frac <= 0.0) continue;
+      const double ownership =
+          higher_priority.empty() ? 1.0
+                                  : subcell_fraction(specs_[d], i, j, k, owned);
+      total += frac * ownership * cell_vol;
+    }
+  }
+  return total;
+}
+
 std::array<float, 3> ChimeraSimulation::sample_world_velocity(
     int domain_index, std::array<float, 3> world_position) const {
   const auto local =
@@ -157,7 +223,8 @@ std::vector<std::size_t> ChimeraSimulation::handoff_markers(
   const auto route_marker =
       [&](int dst_domain, std::array<float, 3> world_pos,
           std::array<float, 3> world_vel,
-          const std::array<std::array<float, 3>, 3> &world_affine) {
+          const std::array<std::array<float, 3>, 3> &world_affine,
+          float donor_spacing, float donor_cell_fraction) {
         const auto &lat = specs_[dst_domain].lattice;
         const float eps =
             chimera_detail::handoff_clamp_epsilon_cells * lat.spacing;
@@ -176,8 +243,17 @@ std::vector<std::size_t> ChimeraSimulation::handoff_markers(
             specs_[dst_domain].transform.tensor_to_local(world_affine);
         chimera_detail::append_particle(incoming[dst_domain], local_p, vel_p,
                                         affine_p);
+        chimera_detail::deposit_fringe_volume(
+            domains_[dst_domain]->grid.volume_fraction, local_p, donor_spacing,
+            donor_cell_fraction);
         ++received[dst_domain];
       };
+
+  // Use the accepted donor state before depositing any incoming volume.
+  std::vector<bool> plic_donors;
+  plic_donors.reserve(count);
+  for (const auto &domain : domains_)
+    plic_donors.push_back(chimera_detail::has_plic_volume(*domain));
 
   // Route particles that exited each domain during its substeps.
   for (std::size_t d = 0; d < count; ++d) {
@@ -191,11 +267,17 @@ std::vector<std::size_t> ChimeraSimulation::handoff_markers(
       const auto world_vel = specs_[d].transform.vector_to_world(vel_d);
       const auto world_affine = specs_[d].transform.tensor_to_world(affine_d);
       const int owner = find_owner(world_pos, static_cast<int>(d));
-      route_marker(owner, world_pos, world_vel, world_affine);
+      const float donor_cell_fraction =
+          owner != static_cast<int>(d) && plic_donors[d]
+              ? chimera_detail::fringe_marker_volume
+              : 0.0f;
+      route_marker(owner, world_pos, world_vel, world_affine,
+                   specs_[d].lattice.spacing, donor_cell_fraction);
     }
   }
 
-  // Enforce strict priority ownership across all domains (lowest index wins).
+  // Enforce overlap ownership (finest spacing, then lowest index). Both
+  // grids already represent the overlap, so rerouting within it carries no F.
   for (std::size_t d = 0; d < count; ++d) {
     auto &src = domains_[d]->particles;
     Particles kept;
@@ -207,7 +289,8 @@ std::vector<std::size_t> ChimeraSimulation::handoff_markers(
       const int owner = find_owner(wp, static_cast<int>(d));
       if (owner != static_cast<int>(d)) {
         route_marker(owner, wp, specs_[d].transform.vector_to_world(lv),
-                     specs_[d].transform.tensor_to_world(la));
+                     specs_[d].transform.tensor_to_world(la),
+                     specs_[d].lattice.spacing, 0.0f);
         continue;
       }
       chimera_detail::append_particle(kept, lp, lv, la);
@@ -275,6 +358,11 @@ ChimeraWindowStats ChimeraSimulation::step_window(float window_dt) {
     return result;
   };
 
+  std::vector<bool> plic_donors;
+  plic_donors.reserve(count);
+  for (const auto &domain : domains_)
+    plic_donors.push_back(chimera_detail::has_plic_volume(*domain));
+
   const auto sample_fringe_p = [&](int receiver, bool from_start) {
     const auto &fringes = fringe_faces_[receiver];
     std::vector<float> result(fringes.size(), 0.0f);
@@ -283,8 +371,15 @@ ChimeraWindowStats ChimeraSimulation::step_window(float window_dt) {
       const int donor = face.donor_domain;
       const auto &donor_p =
           from_start ? start[donor].pressure : domains_[donor]->grid.pressure;
-      result[f] = chimera_detail::sample_cell_centered_local(
-          donor_p, face.partner_local_position);
+      const auto &donor_sim = *domains_[donor];
+      std::span<const CellType> wet_cells;
+      if (donor_sim.transfer_mode == TransferMode::apic && plic_donors[donor]) {
+        wet_cells =
+            from_start ? start[donor].cell_types : donor_sim.grid.cell_types;
+      }
+      result[f] = chimera_detail::sample_fringe_pressure(
+          donor_p, face.partner_local_position, wet_cells,
+          specs_[donor].transform.vector_to_local(options_.world_gravity));
     }
     return result;
   };
@@ -326,8 +421,11 @@ ChimeraWindowStats ChimeraSimulation::step_window(float window_dt) {
           } else {
             substep_v[f] = std::numeric_limits<float>::quiet_NaN();
           }
-          substep_p[f] = pressure_start[d][f] +
-                         alpha * (pressure_end[d][f] - pressure_start[d][f]);
+          substep_p[f] =
+              options_.transfer_mode == TransferMode::apic &&
+                      !std::isfinite(fringe_start[d][f])
+                  ? pressure_end[d][f]
+                  : std::lerp(pressure_start[d][f], pressure_end[d][f], alpha);
         }
         chimera_detail::run_chimera_substep(
             *domains_[d], specs_, static_cast<int>(d), options_, boundary, dt,

@@ -30,9 +30,13 @@ void require_finite(double value, const char *message) {
 
 }  // namespace
 
-LocalProjection::LocalProjection(MacGrid &grid, bool left)
+LocalProjection::LocalProjection(MacGrid &grid, bool left,
+                                 TransferMode transfer,
+                                 std::span<const PlicPlane> planes)
     : grid(grid),
       left_side(left),
+      transfer_mode(transfer),
+      plic_planes(planes),
       n(grid.cells.ny),
       half(n / 2),
       h(grid.cells.spacing),
@@ -46,10 +50,14 @@ LocalProjection::LocalProjection(MacGrid &grid, bool left)
   const auto &cells = grid.cells;
   const auto &weight = grid.weight;
   const auto &phi = grid.phi.values;
+  const auto &volume_fraction = grid.volume_fraction.values;
   const auto &cell_types = grid.cell_types;
   const int nx = cells.nx, ny = cells.ny, nz = cells.nz, plane = nx * ny;
-  const auto inverse_mass = [](float deposited) {
-    return 1.0 / projection_face_mass(deposited);
+  const auto density = pressure_density(transfer_mode);
+  const auto inverse_mass = [density](float deposited) {
+    return density == PressureDensity::uniform
+               ? 1.0
+               : 1.0 / projection_face_mass(deposited);
   };
 
   std::vector<int> index(cells.size(), -1);
@@ -105,7 +113,15 @@ LocalProjection::LocalProjection(MacGrid &grid, bool left)
       const auto neighbor_cell = cell + offsets[face];
       const int neighbor = index[neighbor_cell];
       if (neighbor < 0) {
-        coefficients[face] /= ghost_fluid_theta(phi[cell], phi[neighbor_cell]);
+        constexpr double plic_theta_min = 0.2;
+        const double theta =
+            !planes.empty()
+                ? plic_face_theta(planes[cell], volume_fraction[cell],
+                                  planes[neighbor_cell],
+                                  volume_fraction[neighbor_cell], face / 2,
+                                  (face % 2 == 0) ? -1 : 1, plic_theta_min)
+                : ghost_fluid_theta(phi[cell], phi[neighbor_cell]);
+        coefficients[face] /= theta;
         equation.neighbor[face] = sentinel;
       } else {
         equation.neighbor[face] = neighbor;
@@ -168,9 +184,12 @@ ProjectionResult LocalProjection::solve(float dt, StepExchange &exchange) {
 
   const std::size_t total_wet = count + static_cast<std::size_t>(peer_count_d);
   const double total_deposited = combine(local_deposited, peer_deposited);
-  const double reference_mass = total_deposited > 0.0 && total_wet > 0
-                                    ? total_deposited / double(total_wet)
-                                    : 1.0;
+  const double reference_mass =
+      pressure_density(transfer_mode) == PressureDensity::uniform
+          ? 1.0
+          : (total_deposited > 0.0 && total_wet > 0
+                 ? total_deposited / double(total_wet)
+                 : 1.0);
   const bool sealed = total_wet == std::size_t(n) * n * n;
 
   std::vector<double> q(sentinel + 1, 0.0);
@@ -358,8 +377,11 @@ ProjectionResult LocalProjection::solve(float dt, StepExchange &exchange) {
 void LocalProjection::apply_velocity_correction(const std::vector<double> &q) {
   auto &[u, v, w] = grid.velocity;
   const auto &weight = grid.weight;
-  const auto inverse_mass = [](float deposited) {
-    return 1.0 / projection_face_mass(deposited);
+  const auto density = pressure_density(transfer_mode);
+  const auto inverse_mass = [density](float deposited) {
+    return density == PressureDensity::uniform
+               ? 1.0
+               : 1.0 / projection_face_mass(deposited);
   };
   for (std::size_t c = 0; c < wet.size(); ++c) {
     const auto [i, j, k] = wet[c];
@@ -394,8 +416,17 @@ void LocalProjection::apply_velocity_correction(const std::vector<double> &q) {
         if (local < 0) {
           const auto remote_cell = grid.pressure.index(ghost_cell, j, k);
           const auto local_cell = grid.pressure.index(seam_cell, j, k);
-          inv_m /= ghost_fluid_theta(grid.phi.values[remote_cell],
-                                     grid.phi.values[local_cell]);
+          constexpr double plic_theta_min = 0.2;
+          const double theta =
+              !plic_planes.empty()
+                  ? plic_face_theta(plic_planes[remote_cell],
+                                    grid.volume_fraction.values[remote_cell],
+                                    plic_planes[local_cell],
+                                    grid.volume_fraction.values[local_cell], 0,
+                                    -1, plic_theta_min)
+                  : ghost_fluid_theta(grid.phi.values[remote_cell],
+                                      grid.phi.values[local_cell]);
+          inv_m /= theta;
         }
         u(seam_face, j, k) -=
             static_cast<float>(h * inv_m * (q[remote] - q_left));

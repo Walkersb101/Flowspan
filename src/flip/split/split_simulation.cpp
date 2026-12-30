@@ -11,6 +11,23 @@ namespace flip {
 SplitSimulation::SplitSimulation(int resolution)
     : left_domain(true, resolution), right_domain(false, resolution) {}
 
+void SplitSimulation::set_transfer_mode(TransferMode mode) {
+  left_domain.set_transfer_mode(mode);
+  right_domain.set_transfer_mode(mode);
+}
+
+void SplitSimulation::initialize_volume_fraction(std::array<float, 3> box_min,
+                                                 std::array<float, 3> box_max) {
+  left_domain.initialize_volume_fraction(box_min, box_max);
+  right_domain.initialize_volume_fraction(box_min, box_max);
+}
+
+void SplitSimulation::initialize_volume_fraction(
+    const std::function<double(double, double)> &surface_y) {
+  left_domain.initialize_volume_fraction(surface_y);
+  right_domain.initialize_volume_fraction(surface_y);
+}
+
 void SplitSimulation::reset(const Particles &particles) {
   left_domain.reset(particles);
   right_domain.reset(particles);

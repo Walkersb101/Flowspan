@@ -1,9 +1,12 @@
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <stdexcept>
 #include <utility>
 
+#include "../plic_advection.hpp"
 #include "../step_stages.hpp"
+#include "flip/plic.hpp"
 #include "flip/split.hpp"
 #include "halo.hpp"
 #include "markers.hpp"
@@ -16,6 +19,30 @@ using sim::sync::StepExchange;
 
 LocalDomain::LocalDomain(bool left, int resolution)
     : is_left(left), simulation(local_lattice(left, resolution)) {}
+
+void LocalDomain::initialize_volume_fraction(std::array<float, 3> box_min,
+                                             std::array<float, 3> box_max) {
+  flip::initialize_volume_fraction(simulation.grid.volume_fraction, box_min,
+                                   box_max);
+}
+
+void LocalDomain::initialize_volume_fraction(
+    const std::function<double(double, double)> &surface_y) {
+  flip::initialize_volume_fraction(simulation.grid.volume_fraction, surface_y);
+}
+
+double LocalDomain::owned_volume() const {
+  const auto &f = simulation.grid.volume_fraction;
+  const int n = f.lattice.ny;
+  const int half = n / 2;
+  const int begin = is_left ? 0 : halo;
+  const int end = begin + half;
+  double total = 0.0;
+  for (int k = 0; k < n; ++k)
+    for (int j = 0; j < n; ++j)
+      for (int i = begin; i < end; ++i) total += double(f(i, j, k));
+  return total;
+}
 
 void LocalDomain::reset(const Particles &global) {
   simulation.particles = owned_markers(global, is_left, particle_ids);
@@ -33,33 +60,75 @@ void LocalDomain::step(float dt, Exchange &transport) {
 
   auto &grid = simulation.grid;
   auto &owned = simulation.particles;
-  grid.clear();
-  {
-    const auto nearby =
-        nearby_markers(owned, particle_ids, is_left, grid.cells.spacing);
-    std::vector<Marker> ghosts;
-    exchange.swap(Stage::particles, std::span<const Marker>{nearby}, ghosts);
-    simulation.scatter_particles(
-        deposition_markers(owned, particle_ids, ghosts, is_left));
-  }
-
-  exchange_masks(grid, is_left, exchange);
-  grid.enforce_walls();
-  exchange_velocity(grid, is_left, exchange);
-  save_pre_force_velocity(grid);
-  simulation.apply_gravity(dt);
-  grid.enforce_walls();
-  exchange_velocity(grid, is_left, exchange);
-
-  LocalProjection projection(grid, is_left);
-  const auto projected = projection.solve(dt, exchange);
-  const double mismatch = exchange_velocity(grid, is_left, exchange);
-  const double divergence = projection.max_divergence();
-
-  // Delay publishing migrated particles and diagnostics until both peers
-  // complete the step. A retry rebuilds the entire working grid.
+  auto saved_vof = grid.volume_fraction.values;
   auto previous = owned;
+
+  // Delay publishing the accepted state until both peers complete the step.
   try {
+    const auto local_mode = static_cast<std::uint8_t>(simulation.transfer_mode);
+    const auto local_has_vof = static_cast<std::uint8_t>(
+        std::ranges::any_of(saved_vof, [](float f) { return f > 0.0f; }));
+    const auto [peer_mode, peer_has_vof] = exchange.swap(
+        Stage::convergence, std::array{local_mode, local_has_vof});
+    if (peer_mode != local_mode)
+      throw std::runtime_error("Split peers have different transfer modes");
+    const bool use_plic = simulation.transfer_mode == TransferMode::apic &&
+                          (local_has_vof || peer_has_vof);
+
+    grid.clear();
+    grid.volume_fraction.values = saved_vof;
+
+    {
+      const auto nearby =
+          nearby_markers(owned, particle_ids, is_left, grid.cells.spacing);
+      std::vector<Marker> ghosts;
+      exchange.swap(Stage::particles, std::span<const Marker>{nearby}, ghosts);
+      simulation.scatter_particles(
+          deposition_markers(owned, particle_ids, ghosts, is_left));
+    }
+
+    std::vector<PlicPlane> plic_planes;
+    if (use_plic) {
+      exchange_volume_fraction(grid, is_left, exchange);
+      reconstruct_plic(grid.volume_fraction, plic_planes, grid.phi,
+                       grid.cell_types);
+      fill_unsupported_active_faces(grid, 2);
+    }
+
+    exchange_masks(grid, is_left, exchange);
+    grid.enforce_walls();
+    exchange_velocity(grid, is_left, exchange);
+    save_pre_force_velocity(grid);
+    simulation.apply_gravity(dt);
+    grid.enforce_walls();
+    exchange_velocity(grid, is_left, exchange);
+
+    LocalProjection projection(grid, is_left, simulation.transfer_mode,
+                               plic_planes);
+    const auto projected = projection.solve(dt, exchange);
+    const double mismatch = exchange_velocity(grid, is_left, exchange);
+    const double divergence = projection.max_divergence();
+
+    if (use_plic) {
+      extrapolate_air_velocity(grid, 2);
+      exchange_velocity(grid, is_left, exchange);
+      const double local_max_cfl =
+          plic_detail::max_face_cfl(grid.velocity, dt, grid.cells.spacing);
+      const double peer_max_cfl =
+          exchange.swap(Stage::velocity, std::array{local_max_cfl})[0];
+      const int substeps =
+          plic_detail::substep_count(std::max(local_max_cfl, peer_max_cfl));
+      const float sub_dt = dt / static_cast<float>(substeps);
+      const int half = grid.cells.ny / 2;
+      const int x_begin = is_left ? 0 : halo;
+      const int x_end = x_begin + half;
+      for (int sub = 0; sub < substeps; ++sub) {
+        exchange_volume_fraction(grid, is_left, exchange);
+        advect_volume_fraction_plic(grid.volume_fraction, grid.velocity, sub_dt,
+                                    static_cast<int>(step_index) + sub, x_begin,
+                                    x_end, /*forced_substeps=*/1);
+      }
+    }
     simulation.transfer_grid_to_particles(simulation.flip_ratio);
     simulation.advect_particles(dt);
     const auto momentum =
@@ -91,6 +160,7 @@ void LocalDomain::step(float dt, Exchange &transport) {
     ++step_index;
   } catch (...) {
     owned = std::move(previous);
+    grid.volume_fraction.values = std::move(saved_vof);
     throw;
   }
 }

@@ -26,6 +26,15 @@ struct MultirateWindowResult {
 class MultirateSimulation {
  public:
   explicit MultirateSimulation(int resolution = MacGrid::resolution);
+  void set_transfer_mode(TransferMode mode);
+  TransferMode transfer_mode() const { return domains[0]->transfer_mode(); }
+  void initialize_volume_fraction(std::array<float, 3> box_min,
+                                  std::array<float, 3> box_max);
+  void initialize_volume_fraction(
+      const std::function<double(double, double)> &surface_y);
+  double total_volume() const {
+    return domains[0]->owned_volume() + domains[1]->owned_volume();
+  }
   void reset(const Particles &particles);
   MultirateWindowResult advance(double duration_seconds, double left_limit,
                                 double right_limit, int max_iterations = 48,

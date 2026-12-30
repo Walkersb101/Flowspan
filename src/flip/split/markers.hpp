@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <span>
 
@@ -11,7 +12,12 @@ namespace flip::split_detail {
 struct Marker {
   std::uint64_t id;
   float x, y, z, vx, vy, vz;
+  std::array<float, 9> affine{};
 };
+
+Marker marker_at(const Particles &p, std::size_t i, std::uint64_t id);
+void store(Particles &p, std::size_t i, const Marker &marker);
+bool finite_affine(const Marker &marker);
 
 sim::Particles owned_markers(const sim::Particles &global, bool left,
                              std::vector<std::uint64_t> &ids);

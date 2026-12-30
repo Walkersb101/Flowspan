@@ -3,8 +3,10 @@
 #include <catch2/catch_test_macros.hpp>
 #include <cmath>
 #include <numbers>
+#include <numeric>
 
 #include "../invariants.hpp"
+#include "flip/plic.hpp"
 #include "sync/in_process.hpp"
 
 TEST_CASE("ChimeraPeer runs 45-degree 2:1 multirate across two exchange peers",
@@ -69,4 +71,50 @@ TEST_CASE("ChimeraPeer runs 45-degree 2:1 multirate across two exchange peers",
   CHECK(max_speed0 < 6.0f);
   CHECK(max_speed1 < 6.0f);
   CHECK(final_energy0 + final_energy1 <= initial_energy * 1.15);
+}
+
+TEST_CASE("ChimeraPeer transfers PLIC liquid into a dry exchange peer",
+          "[flip][plic][chimera][split]") {
+  const auto identity = sim::RigidTransform3D::identity();
+  const flip::ChimeraDomainSpec left{sim::Lattice3D(4, 8, 8, 0.125f), identity,
+                                     1};
+  const flip::ChimeraDomainSpec right{
+      sim::Lattice3D(4, 8, 8, 0.125f, {0.5f, 0.0f, 0.0f}), identity, 2};
+  flip::ChimeraOptions opts;
+  opts.transfer_mode = flip::TransferMode::apic;
+  opts.world_gravity = {};
+  std::size_t received = 0;
+  double initial_receiver_volume = 0.0;
+  double first_receiver_volume = 0.0;
+  double second_receiver_volume = 0.0;
+  bool receiver_evolved = false;
+
+  sim::sync::run_in_process(
+      [&](auto &exchange) {
+        flip::ChimeraPeer donor(0, left, right, exchange, opts);
+        donor.seed_block_from_rank(0, {0.25f, 0.25f, 0.25f},
+                                   {0.25f, 0.5f, 0.5f}, {8, 12, 12},
+                                   {1.0f, 0.0f, 0.0f});
+        flip::initialize_volume_fraction(
+            donor.simulation().grid.volume_fraction, {0.25f, 0.25f, 0.25f},
+            {0.5f, 0.75f, 0.75f});
+        donor.step_window(0.025f);
+        donor.step_window(0.025f);
+      },
+      [&](auto &exchange) {
+        flip::ChimeraPeer receiver(1, right, left, exchange, opts);
+        const auto &f = receiver.simulation().grid.volume_fraction.values;
+        initial_receiver_volume = std::accumulate(f.begin(), f.end(), 0.0);
+        received = receiver.step_window(0.025f).markers_received;
+        const auto after_handoff = f;
+        first_receiver_volume = std::accumulate(f.begin(), f.end(), 0.0);
+        receiver.step_window(0.025f);
+        receiver_evolved = f != after_handoff;
+        second_receiver_volume = std::accumulate(f.begin(), f.end(), 0.0);
+      });
+  CHECK(initial_receiver_volume == 0.0);
+  CHECK(received > 0);
+  CHECK(first_receiver_volume > 0.0);
+  CHECK(second_receiver_volume > 0.0);
+  CHECK(receiver_evolved);
 }

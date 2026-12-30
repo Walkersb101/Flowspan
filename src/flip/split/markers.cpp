@@ -1,5 +1,6 @@
 #include "markers.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <stdexcept>
 #include <utility>
@@ -10,10 +11,13 @@ namespace flip::split_detail {
 
 using sim::sync::Stage;
 
-namespace {
-
 Marker marker_at(const Particles &p, std::size_t i, std::uint64_t id) {
-  return {id, p.x[i], p.y[i], p.z[i], p.vx[i], p.vy[i], p.vz[i]};
+  Marker marker{id, p.x[i], p.y[i], p.z[i], p.vx[i], p.vy[i], p.vz[i]};
+  if (!p.c_ux.empty()) {
+    marker.affine = {p.c_ux[i], p.c_uy[i], p.c_uz[i], p.c_vx[i], p.c_vy[i],
+                     p.c_vz[i], p.c_wx[i], p.c_wy[i], p.c_wz[i]};
+  }
+  return marker;
 }
 
 void store(Particles &p, std::size_t i, const Marker &m) {
@@ -23,12 +27,23 @@ void store(Particles &p, std::size_t i, const Marker &m) {
   p.vx[i] = m.vx;
   p.vy[i] = m.vy;
   p.vz[i] = m.vz;
+  const std::array affine{&p.c_ux, &p.c_uy, &p.c_uz, &p.c_vx, &p.c_vy,
+                          &p.c_vz, &p.c_wx, &p.c_wy, &p.c_wz};
+  for (std::size_t c = 0; c < affine.size(); ++c) (*affine[c])[i] = m.affine[c];
 }
+
+bool finite_affine(const Marker &m) {
+  return std::ranges::all_of(m.affine,
+                             [](float c) { return std::isfinite(c); });
+}
+
+namespace {
 
 bool valid(const Marker &m) {
   for (float x : {m.x, m.y, m.z})
     if (!(x >= 0 && x <= 1)) return false;
-  return std::isfinite(m.vx) && std::isfinite(m.vy) && std::isfinite(m.vz);
+  return std::isfinite(m.vx) && std::isfinite(m.vy) && std::isfinite(m.vz) &&
+         finite_affine(m);
 }
 
 bool belongs_to_left(const Marker &m) { return m.x < seam_x; }
@@ -84,7 +99,8 @@ Particles owned_markers(const Particles &global, bool left,
     const auto m = marker_at(global, i, i);
     if (!valid(m))
       throw std::invalid_argument(
-          "Split requires in-domain positions and finite velocities");
+          "Split requires in-domain positions and finite velocity and affine "
+          "fields");
     if (belongs_to_left(m) == left) owned.push_back(m);
   }
   return merge_markers({}, {}, owned, &ids);
@@ -118,7 +134,8 @@ std::array<double, 3> advection_momentum(
     // are enough here; the physical collision then clamps them.
     markers_valid &= std::isfinite(m.x) && std::isfinite(m.y) &&
                      std::isfinite(m.z) && std::isfinite(m.vx) &&
-                     std::isfinite(m.vy) && std::isfinite(m.vz);
+                     std::isfinite(m.vy) && std::isfinite(m.vz) &&
+                     finite_affine(m);
     if (belongs_to_left(m) == is_left) continue;
     momentum[0] += sign * m.vx;
     momentum[1] += sign * m.vy;

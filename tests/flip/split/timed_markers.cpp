@@ -29,6 +29,17 @@ TEST_CASE("Multirate markers transfer with their ballistic delivery state",
   auto right = endpoint({0.25f, 0.625f});
   left.vx[0] = -0.35f;  // Bounced at the outer wall after crossing.
   right.vy[0] = 0.125f;
+  const std::array left_affine{&left.c_ux, &left.c_uy, &left.c_uz,
+                               &left.c_vx, &left.c_vy, &left.c_vz,
+                               &left.c_wx, &left.c_wy, &left.c_wz};
+  const std::array right_affine{&right.c_ux, &right.c_uy, &right.c_uz,
+                                &right.c_vx, &right.c_vy, &right.c_vz,
+                                &right.c_wx, &right.c_wy, &right.c_wz};
+  std::array<float, 9> left_gradient{}, right_gradient{};
+  for (std::size_t c = 0; c < left_gradient.size(); ++c) {
+    (*left_affine[c])[0] = left_gradient[c] = float(c + 1);
+    (*right_affine[c])[0] = right_gradient[c] = -float(c + 1);
+  }
   const std::array<std::uint64_t, 2> left_ids{1, 3}, right_ids{0, 2};
   const std::array<float, 2> left_start_x{0.25f, 0.25f},
       right_start_x{0.75f, 0.75f};
@@ -52,6 +63,12 @@ TEST_CASE("Multirate markers transfer with their ballistic delivery state",
   CHECK(trial.crossings[1].time_seconds == (start + end) / 2);
   CHECK(trial.crossings[1].marker.id == 0);
   CHECK(trial.crossings[1].to_left);
+  CHECK(trial.crossings[0].marker.affine == left_gradient);
+  CHECK(trial.crossings[1].marker.affine == right_gradient);
+  CHECK(flip::split_detail::marker_at(trial.right.particles, 0, 1).affine ==
+        left_gradient);
+  CHECK(flip::split_detail::marker_at(trial.left.particles, 0, 0).affine ==
+        right_gradient);
 
   const auto replay = migrate_timed_markers(a, b, start, end);
   CHECK(replay.left.ids == trial.left.ids);

@@ -1,8 +1,10 @@
 #pragma once
 
 #include <array>
+#include <span>
 #include <vector>
 
+#include "flip/plic.hpp"
 #include "geometry.hpp"
 #include "sync/step_exchange.hpp"
 
@@ -15,7 +17,9 @@ struct ProjectionResult {
 
 class LocalProjection {
  public:
-  LocalProjection(MacGrid &grid, bool left);
+  LocalProjection(MacGrid &grid, bool left,
+                  TransferMode transfer = TransferMode::flip,
+                  std::span<const PlicPlane> planes = {});
 
   ProjectionResult solve(float dt, sim::sync::StepExchange &exchange);
 
@@ -36,6 +40,8 @@ class LocalProjection {
 
   MacGrid &grid;
   bool left_side;
+  TransferMode transfer_mode;
+  std::span<const PlicPlane> plic_planes;
   int n, half;
   float h;
   int begin, end, seam_cell, ghost_cell, seam_face;
