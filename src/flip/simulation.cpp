@@ -6,11 +6,14 @@
 #include <array>
 #include <cmath>
 #include <limits>
+#include <numeric>
 #include <ranges>
 #include <stdexcept>
 #include <utility>
 
+#include "deposited_mass_projection.hpp"
 #include "flip/parallel.hpp"
+#include "flip/plic.hpp"
 #include "flip/vorticity.hpp"
 #include "sim/sampling.hpp"
 #include "step_stages.hpp"
@@ -63,6 +66,7 @@ void MacGrid::clear() {
   std::ranges::fill(pressure.values, 0.0f);
   std::ranges::fill(divergence.values, 0.0f);
   std::ranges::fill(phi.values, 3.0f * cells.spacing);
+  std::ranges::fill(volume_fraction.values, 0.0f);
   std::ranges::fill(cell_types, CellType::air);
 }
 
@@ -118,6 +122,12 @@ void Simulation::reset(const Scenario &scenario) {
                        &particles.c_wx, &particles.c_wy, &particles.c_wz})
     std::ranges::fill(*affine, 0.0f);
   grid.clear();
+  initialize_volume_fraction(
+      grid.volume_fraction, initial.origin,
+      {initial.origin[0] + initial.size[0], initial.origin[1] + initial.size[1],
+       initial.origin[2] + initial.size[2]});
+  plic_step_index_ = 0;
+  vof_stale_ = false;
   timings = {};
 }
 
@@ -134,10 +144,27 @@ void Simulation::step(float dt) {
     throw std::invalid_argument("Gravity must be finite");
 
   double start = omp_get_wtime();
+  if (transfer_mode == TransferMode::apic && vof_stale_) {
+    const double prior_vof =
+        std::accumulate(grid.volume_fraction.values.begin(),
+                        grid.volume_fraction.values.end(), 0.0);
+    if (prior_vof > 0.0) {
+      sync_volume_fraction_from_particles(grid.volume_fraction, particles,
+                                          prior_vof);
+    }
+    vof_stale_ = false;
+  }
+  const bool has_vof = std::ranges::any_of(grid.volume_fraction.values,
+                                           [](float f) { return f > 0.0f; });
+  const bool use_plic = transfer_mode == TransferMode::apic && has_vof;
+  std::vector<PlicPlane> plic_planes;
   transfer_particles_to_grid();
+  if (use_plic) {
+    reconstruct_plic(grid.volume_fraction, plic_planes, grid.phi,
+                     grid.cell_types);
+    fill_unsupported_active_faces(grid, 2);
+  }
   grid.enforce_walls();
-  // Every face sampled by a marker has a deposited weight at that marker's
-  // unchanged position. Omitting extrapolation preserves transfer adjointness.
   save_pre_force_velocity(grid);
   timings.particle_to_grid_ms = (omp_get_wtime() - start) * 1000;
 
@@ -148,14 +175,45 @@ void Simulation::step(float dt) {
   timings.gravity_ms = (omp_get_wtime() - start) * 1000;
 
   start = omp_get_wtime();
-  grid.project(dt, transfer_mode);
+  if (use_plic) {
+    grid.enforce_walls();
+    const auto density = pressure_density(transfer_mode);
+    const double reference_mass = [&] {
+      if (density == PressureDensity::uniform) return 1.0;
+      const auto wet = std::ranges::count(grid.cell_types, CellType::fluid);
+      const double deposited = std::accumulate(grid.weight.u.values.begin(),
+                                               grid.weight.u.values.end(), 0.0);
+      return deposited > 0.0 && wet ? deposited / wet : 1.0;
+    }();
+    if (!project_deposited_mass(grid, dt, 0, grid.cells.nx, reference_mass,
+                                false, {}, density, plic_planes))
+      throw std::runtime_error("Pressure projection did not converge");
+    grid.enforce_walls();
+    extrapolate_air_velocity(grid, 2);
+  } else {
+    grid.project(dt, transfer_mode);
+  }
   timings.projection_ms = (omp_get_wtime() - start) * 1000;
 
   start = omp_get_wtime();
+  if (use_plic) {
+    advect_volume_fraction_plic(grid.volume_fraction, grid.velocity, dt,
+                                plic_step_index_++);
+  }
   transfer_grid_to_particles(flip_ratio);
   timings.grid_to_particle_ms = (omp_get_wtime() - start) * 1000;
 
   start = omp_get_wtime();
+  if (transfer_mode == TransferMode::flip && has_vof) {
+    const bool any_motion =
+        std::ranges::any_of(grid.velocity.u.values,
+                            [](float v) { return v != 0.0f; }) ||
+        std::ranges::any_of(grid.velocity.v.values,
+                            [](float v) { return v != 0.0f; }) ||
+        std::ranges::any_of(grid.velocity.w.values,
+                            [](float v) { return v != 0.0f; });
+    if (any_motion) vof_stale_ = true;
+  }
   advect_particles(dt);
   timings.advection_ms = (omp_get_wtime() - start) * 1000;
   start = omp_get_wtime();

@@ -140,8 +140,8 @@ void ChimeraPeer::seed_block_from_rank(int source_rank,
 }
 
 ChimeraPeer::Snapshot ChimeraPeer::capture_snapshot() const {
-  return {sim_.particles, sim_.grid.velocity, sim_.grid.previous,
-          sim_.grid.pressure, sim_.grid.cell_types};
+  return {sim_.particles,     sim_.grid.velocity,        sim_.grid.previous,
+          sim_.grid.pressure, sim_.grid.volume_fraction, sim_.grid.cell_types};
 }
 
 void ChimeraPeer::restore_snapshot(const Snapshot &snapshot) {
@@ -153,6 +153,7 @@ void ChimeraPeer::restore_snapshot(const Snapshot &snapshot) {
   sim_.grid.previous.v.values = snapshot.previous.v.values;
   sim_.grid.previous.w.values = snapshot.previous.w.values;
   sim_.grid.pressure.values = snapshot.pressure.values;
+  sim_.grid.volume_fraction.values = snapshot.volume_fraction.values;
   sim_.grid.cell_types = snapshot.cell_types;
 }
 

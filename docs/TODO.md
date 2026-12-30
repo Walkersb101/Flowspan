@@ -69,31 +69,31 @@ These establish stable, verified single-solver contracts and unblock
 downstream coupling. `ocean_core` and LBM driver parity are independent of
 PLIC-VOF and can run in parallel on separate branches.
 
-### 1.1 Bounded APIC Free-Surface Check *(Active — 0 / 2 Probes Remaining; Escalated to PLIC-VOF)*
+### 1.1 Bounded APIC Free-Surface Check *(Stages 2.1–2.3 Complete — Conservative PLIC-VOF + APIC)*
 - [x] Reproduced `main` baseline (`0.50 m / 25.0 ms` fails at `9.90 s` / `7.116×`,
   `0.50 m / 12.5 ms` fails at `10.55 s` / `9.119×`, `0.25 m / 12.5 ms` passes
   at `1.556×`), closed the exact discrete work budget (`W_mismatch` from
   `phi_air < 0` → `theta = 1.0` fallback), and audited MantaFlow's source
   ([apic-wave.md](verification/apic-wave.md)).
-- [x] Executed 2/2 autonomous probes (Probe 1: air extension failed bounds;
-  Probe 2: `phi < 0` cell mask passed bounds but was rejected on independent
-  review for `108 m³` volume inflation, ceiling sealing, coupling mismatch, and
-  `52–138×` vorticity-confinement blow-up; reverted).
 - [x] Added extreme-parameter APIC stress regressions (near-ceiling air gap vs.
   sealed box, sparse marker translation/free fall, zero-gravity strong
-  vorticity confinement) in `tests/flip/apic.cpp`.
-- [ ] Implement staged conservative **PLIC-VOF + APIC** free surface per
-  [plic-vof-apic.md](research/plic-vof-apic.md) *(in progress on
-  `feat/plic-vof-free-surface`; keeping `continue-on-error: true` on
-  `numerical-acceptance` in `.github/workflows/ci.yml` until all three 36 s
-  packets and the new extreme-parameter + linear-wave convergence gates pass)*:
-  - Keep `grid.phi` (clamped to `[-3h, +3h]`) and `grid.cell_types` populated
-    for existing coupling callers (`WorldCoupler`, `LbmFieldAdapter`,
-    `WindWater`), and sync `volume_fraction` across manual snapshot/rollback
-    helpers.
-  - Wire composable PLIC-VOF stages into split/multirate (`halo = 2` already
-    covers 3×3×3 Youngs normals and 1-cell VOF fluxes; Stage 2.4a) and scope
-    rotated/nested Chimera fringe transfer (Stage 2.4b).
+  vorticity confinement) and fixed sparse corner free-fall gravity.
+- [x] Implemented Stages 2.1–2.3 of the conservative **PLIC-VOF + APIC** free
+  surface ([plic-vof-apic.md](research/plic-vof-apic.md)): analytic 3D PLIC
+  reconstruction, exact plane-intersection ghost-fluid $\theta$, conservative
+  Weymouth–Yue VOF advection with expanding BFS redistribution, bounded air
+  velocity extrapolation, narrow-band `phi` in `[-3h, +3h]`, `volume_fraction`
+  snapshot sync, and 2-cell interior vorticity confinement.
+- [x] Verified all three 36 s APIC packets pass speed and energy bounds
+  (`0.170 m/s` / `0.656×` coarse, `0.170 m/s` / `0.648×` half-step,
+  `0.182 m/s` / `0.076×` fine; `0` inconsistent faces; fine crest `0.15 s`
+  early and coarse `~0.075 s` late vs. linearized Airy) and removed
+  `continue-on-error: true` from `numerical-acceptance` in
+  `.github/workflows/ci.yml`.
+- [ ] **Stage 2.4a / 2.4b follow-up:** Wire composable PLIC-VOF stages into
+  aligned split/multirate (`halo = 2` already covers 3×3×3 Youngs normals and
+  1-cell VOF fluxes; flux-owned seam $Q_f$ exchange) and scope rotated/nested
+  Chimera fringe transfer.
 
 ### 1.2 LBM Driver Parity *(Independent; Scoped to Active Callers)*
 - [ ] Verify parity across the LBM driver modes actually used by `WindWater`

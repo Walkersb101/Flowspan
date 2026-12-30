@@ -348,3 +348,30 @@ Extreme-parameter regressions for the near-ceiling air gap, sparse marker
 translation/free fall, and zero-gravity strong vorticity confinement were added
 to `tests/flip/apic.cpp`. The planned conservative free-surface solution is
 documented in [plic-vof-apic.md](../research/plic-vof-apic.md).
+
+## Conservative PLIC-VOF + APIC resolution (Stages 2.1–2.3)
+
+Implemented analytic 3D PLIC reconstruction (Scardovelli & Zaleski 2000),
+conservative geometric VOF advection (Weymouth & Yue 2010), bounded air
+velocity extrapolation, interior 2-cell vorticity confinement, and exact
+plane-intersection ghost-fluid $\theta$ (`plic_theta_min = 0.2`) in
+`include/flip/plic.hpp`, `src/flip/plic.cpp`, `src/flip/simulation.cpp`,
+`src/flip/deposited_mass_projection.cpp`, `src/flip/vorticity.cpp`,
+`src/coupling/wind_water.cpp`, and `apps/wave/packet_study.cpp`.
+
+| 36 s APIC reference packet | Peak speed (m/s) | Peak energy change / initial wave energy | Crest at x = 10 m | Max inconsistent faces | Bounds |
+| --- | ---: | ---: | --- | ---: | --- |
+| Coarse, 0.50 m / 25.0 ms | 0.170 | 0.656 | 6.97 cm @ 2.75 s | 0 | Pass |
+| Half-step, 0.50 m / 12.5 ms | 0.170 | 0.648 | 6.91 cm @ 2.76 s | 0 | Pass |
+| Fine, 0.25 m / 12.5 ms | 0.182 | 0.076 | 7.26 cm @ 2.54 s | 0 | Pass |
+
+All three 36 s packets pass `tools/coupling_survey.py --require-packet-bounds`
+(exit 0), with maximum relative volume drift `2.02e-7`, normalized marker–VOF
+L1 mismatch below `0.90%`, zero markers entering `F = 0` cells, and zero
+peak-speed amplification. Against a linearized Airy reference, the fine crest
+arrives `0.15 s` early and both coarse runs arrive `~0.075 s` late (the CI
+acceptance gate checks speed and energy bounds, not phase convergence). All
+`[plic]` and `[apic]` extreme-parameter tests (near-ceiling air gap, sparse
+corner and near-wall droplet translation/free fall, dam-break volume
+conservation, and zero-gravity strong vorticity confinement at CFL 0.95 and
+0.225) pass.

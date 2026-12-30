@@ -6,6 +6,7 @@
 #include <stdexcept>
 #include <utility>
 
+#include "flip/plic.hpp"
 #include "sim/scene_config.hpp"
 
 namespace coupling {
@@ -191,7 +192,15 @@ void WindWaterSimulation::seed_water_block(std::array<float, 3> origin,
       }
     }
   }
+  flip::add_volume_fraction_block(
+      water_.grid.volume_fraction, origin,
+      {origin[0] + size[0], origin[1] + size[1], origin[2] + size[2]});
   water_.transfer_particles_to_grid();
+  if (water_.transfer_mode == flip::TransferMode::apic) {
+    std::vector<flip::PlicPlane> planes;
+    flip::reconstruct_plic(water_.grid.volume_fraction, planes, water_.grid.phi,
+                           water_.grid.cell_types);
+  }
   sync_water_obstacles_to_air();
 }
 

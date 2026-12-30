@@ -7,6 +7,7 @@ target_sources(flip_tests PRIVATE
     numerical_limits.cpp
     parallel.cpp
     piston_projection.cpp
+    plic.cpp
     simulation.cpp
     vorticity.cpp
 )

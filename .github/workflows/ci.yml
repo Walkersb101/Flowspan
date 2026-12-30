@@ -223,8 +223,7 @@ jobs:
             OMP_NUM_THREADS=4 build/headless-release/flip_packet_study "$level" apic reference \
               > "build/numerical-acceptance/apic-$level.csv"
           done
-      - name: Evaluate packet bounds (advisory while APIC defect is open)
-        continue-on-error: true
+      - name: Evaluate packet bounds
         run: |
           python3 tools/coupling_survey.py --require-packet-bounds \
             --packet build/numerical-acceptance/apic-coarse.csv \
