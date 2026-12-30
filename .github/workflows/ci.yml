@@ -17,7 +17,7 @@ permissions:
 
 env:
   GH_BUILD_JOBS: "2"
-  ROCINANTE_BUILD_JOBS: "6"
+  ROCINANTE_BUILD_JOBS: "4"
 
 jobs:
   format:
@@ -145,7 +145,7 @@ jobs:
   coverage:
     if: github.event_name != 'schedule'
     runs-on: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && 'flowspan-ci' || 'ubuntu-24.04' }}
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7.0.1
         with:

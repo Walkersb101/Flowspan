@@ -6,7 +6,7 @@ self-hosted runner labeled `flowspan-ci` on Rocinante:
 - **GitHub-hosted `ubuntu-24.04` (parallel, fast):** `format`,
   `headless-debug`, and `headless-release`, plus all jobs for pull requests and
   feature branches.
-- **Rocinante (`flowspan-ci`, up to 6 build/test workers):** long runs on
+- **Rocinante (`flowspan-ci`, 4 build/test workers):** long runs on
   `main` (`sanitizers`, `integration`, `coverage`, and manual/weekly
   `numerical-acceptance`), taking advantage of its pre-installed MPI/X11
   toolchain and 4 GB persistent ccache volume. CI still runs the tests and
