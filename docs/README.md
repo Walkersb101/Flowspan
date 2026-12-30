@@ -33,6 +33,8 @@
   solver-ownership consolidation and its close-out.
 - [F2 overlap research](research/f2-overlap-coupling.md) compares numerical
   precedents and proposes tests for the multirate FLIP interface.
+- [PLIC-VOF APIC free surface plan](research/plic-vof-apic.md) defines the
+  staged conservative free-surface design for `flip_core`.
 - [Engineering decisions](research/decisions.md) indexes the assessments by
   subject. Each record has a stable ID and a descriptive filename.
 

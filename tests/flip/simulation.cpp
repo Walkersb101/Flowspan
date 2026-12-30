@@ -3,12 +3,15 @@
 #include <omp.h>
 
 #include <algorithm>
+#include <array>
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
 #include <cmath>
 #include <limits>
 #include <ranges>
 #include <stdexcept>
+
+#include "flip/multirate.hpp"
 
 TEST_CASE("Simulation seeds particles and a staggered grid", "[simulation]") {
   flip::Simulation simulation;
@@ -74,6 +77,115 @@ TEST_CASE("Configured gravity controls free fall and the CFL estimate",
              Catch::Matchers::WithinAbs(-2 * dt, 1e-6));
   CHECK_THAT(simulation.particles.vz[0],
              Catch::Matchers::WithinAbs(2 * dt, 1e-6));
+}
+
+TEST_CASE("A sparse corner marker follows tilted gravity over successive steps",
+          "[simulation][flip]") {
+  constexpr float dt = 0.025f;
+  constexpr int steps = 8;
+  constexpr std::array<float, 3> start{4.0f, 6.0f, 5.0f};
+  constexpr std::array<float, 3> gravity{3.0f, -8.0f, 4.0f};
+  constexpr float single_step_velocity_tol = 1e-6f;
+  constexpr float accumulated_velocity_tol = 1.5e-3f;
+  constexpr float position_tol = 6e-4f;
+  for (auto mode : {flip::TransferMode::flip, flip::TransferMode::apic}) {
+    CAPTURE(static_cast<int>(mode));
+    flip::Simulation simulation(sim::Lattice3D(11, 12, 13, 1.0f));
+    simulation.transfer_mode = mode;
+    simulation.gravity = gravity;
+    simulation.reset({{start[0] - 0.125f, start[1] - 0.125f, start[2] - 0.125f},
+                      {0.25f, 0.25f, 0.25f},
+                      {},
+                      {1, 1, 1}});
+    for (int step = 1; step <= steps; ++step) {
+      CAPTURE(step);
+      simulation.step(dt);
+      const auto &p = simulation.particles;
+      const std::array position{p.x[0], p.y[0], p.z[0]};
+      const std::array velocity{p.vx[0], p.vy[0], p.vz[0]};
+      // The step applies gravity before advection. RK4 can sample unsupported
+      // faces as the marker moves, and APIC carries small affine errors.
+      const float displacement_factor = dt * dt * (step * (step + 1) / 2);
+      for (int axis = 0; axis < 3; ++axis) {
+        CAPTURE(axis);
+        CHECK_THAT(velocity[axis], Catch::Matchers::WithinAbs(
+                                       gravity[axis] * dt * step,
+                                       step == 1 ? single_step_velocity_tol
+                                                 : accumulated_velocity_tol));
+        CHECK_THAT(position[axis],
+                   Catch::Matchers::WithinAbs(
+                       start[axis] + gravity[axis] * displacement_factor,
+                       position_tol));
+      }
+    }
+
+    const auto &grid = simulation.grid;
+    CHECK(grid.velocity.u(1, 1, 1) == 0.0f);
+    CHECK(grid.velocity.v(1, 1, 1) == 0.0f);
+    CHECK(grid.velocity.w(1, 1, 1) == 0.0f);
+  }
+}
+
+TEST_CASE("Supported wall-normal faces remain zero under three-axis gravity",
+          "[simulation][flip]") {
+  constexpr float dt = 0.025f;
+  for (bool upper : {false, true}) {
+    CAPTURE(upper);
+    flip::Simulation simulation(sim::Lattice3D(4, 5, 6, 1.0f));
+    simulation.gravity =
+        upper ? std::array{3.0f, 8.0f, 4.0f} : std::array{-3.0f, -8.0f, -4.0f};
+    const std::array origin = upper ? std::array{3.625f, 4.625f, 5.625f}
+                                    : std::array{0.125f, 0.125f, 0.125f};
+    simulation.reset({origin, {0.25f, 0.25f, 0.25f}, {}, {1, 1, 1}});
+    simulation.step(dt);
+
+    const auto &grid = simulation.grid;
+    const int i = upper ? grid.cells.nx - 1 : 0;
+    const int j = upper ? grid.cells.ny - 1 : 0;
+    const int k = upper ? grid.cells.nz - 1 : 0;
+    REQUIRE(grid.weight.u(i + upper, j, k) > 0.0f);
+    REQUIRE(grid.weight.v(i, j + upper, k) > 0.0f);
+    REQUIRE(grid.weight.w(i, j, k + upper) > 0.0f);
+    CHECK(grid.velocity.u(i + upper, j, k) == 0.0f);
+    CHECK(grid.velocity.v(i, j + upper, k) == 0.0f);
+    CHECK(grid.velocity.w(i, j, k + upper) == 0.0f);
+  }
+}
+
+TEST_CASE("Sparse free fall samples supported faces across the split seam",
+          "[simulation][flip][split][multirate]") {
+  constexpr int resolution = 16;
+  constexpr double dt = 0.005;
+  constexpr float seam = 0.5f;
+  constexpr float offset = 0.25f / resolution;
+  const double expected_vy = flip::earth_gravity_ms2[1] * dt;
+  for (float x : {seam - offset, seam, seam + offset}) {
+    CAPTURE(x);
+    flip::Particles marker;
+    marker.resize(1);
+    marker.x[0] = x;
+    marker.y[0] = marker.z[0] = seam;
+    const bool left = x < seam;
+
+    flip::SplitSimulation split(resolution);
+    split.reset(marker);
+    split.step(static_cast<float>(dt));
+    const auto &split_markers = split.domain(left).particles();
+    REQUIRE(split_markers.size() == 1);
+    CHECK_THAT(split_markers.vy[0],
+               Catch::Matchers::WithinAbs(expected_vy, 1e-6));
+
+    flip::MultirateSimulation multirate(resolution);
+    multirate.reset(marker);
+    const auto window = multirate.advance(dt, dt, dt / 2);
+    REQUIRE(window.accepted);
+    REQUIRE(window.local_steps == std::array<std::size_t, 2>{1, 2});
+    const auto &multirate_markers = multirate.domain(left).particles();
+    REQUIRE(multirate_markers.size() == 1);
+    // Donor increments use the donor's most recent substep in the overlap.
+    CHECK_THAT(multirate_markers.vy[0],
+               Catch::Matchers::WithinAbs(expected_vy, 2e-5));
+  }
 }
 
 TEST_CASE("RK4 grid advection preserves circular streamlines", "[simulation]") {

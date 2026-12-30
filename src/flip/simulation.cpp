@@ -219,16 +219,21 @@ float Simulation::cfl_number(float dt) const {
 }
 
 void Simulation::apply_gravity(float dt) {
-  // The positive-side cell owns each interior face. Skip the wall faces
-  // and apply the impulse when either adjacent cell is fluid.
+  // The positive-side cell owns each interior face. Skip the wall faces and
+  // apply the impulse when either adjacent cell is fluid or the face has
+  // deposited marker support (so isolated markers near cell corners receive
+  // the full gravitational acceleration on every face they sample).
   const auto &cells = grid.cells;
   const std::array<int, 3> cell_strides{1, cells.nx, cells.nx * cells.ny};
   const std::array<Field3D *, 3> faces{&grid.velocity.u, &grid.velocity.v,
                                        &grid.velocity.w};
+  const std::array<const Field3D *, 3> weights{&grid.weight.u, &grid.weight.v,
+                                               &grid.weight.w};
   for (int axis = 0; axis < 3; ++axis) {
     const float impulse = gravity[axis] * dt;
     if (impulse == 0.0f) continue;
     auto &velocity = *faces[axis];
+    const auto &weight = *weights[axis];
     const int stride = cell_strides[axis];
 #pragma omp parallel for if (particles.size() >= parallel_particle_threshold)
     for (int k = (axis == 2); k < cells.nz; ++k)
@@ -236,7 +241,8 @@ void Simulation::apply_gravity(float dt) {
         for (int i = (axis == 0); i < cells.nx; ++i) {
           const auto cell = grid.pressure.index(i, j, k);
           if (grid.cell_types[cell] == CellType::fluid ||
-              grid.cell_types[cell - stride] == CellType::fluid)
+              grid.cell_types[cell - stride] == CellType::fluid ||
+              weight(i, j, k) > 0.0f)
             velocity(i, j, k) += impulse;
         }
   }

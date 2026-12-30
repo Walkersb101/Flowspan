@@ -81,6 +81,7 @@ class Simulation {
   float flip_ratio = 0.95f;
   // Body acceleration in grid coordinates, in m/s².
   std::array<float, 3> gravity = earth_gravity_ms2;
+  // Vorticity confinement strength epsilon (1/s; acceleration scales as eps*h).
   float vorticity_confinement = 0.0f;
   explicit Simulation(int resolution = MacGrid::resolution);
   explicit Simulation(sim::Lattice3D geometry) : grid(geometry) {}
