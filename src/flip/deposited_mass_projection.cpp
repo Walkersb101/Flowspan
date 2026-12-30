@@ -43,16 +43,18 @@ double ghost_fluid_theta(float phi_fluid, float phi_air) {
 bool project_deposited_mass(
     MacGrid &grid, float dt, int begin, int end, double reference_mass,
     bool warm_start, std::span<const BoundaryPressureBC> boundary_pressures,
-    PressureDensity density) {
+    PressureDensity density, std::span<const PlicPlane> planes) {
   assert(dt > 0 && std::isfinite(dt));
   assert(begin >= 0 && begin < end && end <= grid.cells.nx);
   assert(reference_mass > 0 && std::isfinite(reference_mass));
+  assert(planes.empty() || planes.size() == grid.cells.size());
   auto &[u, v, w] = grid.velocity;
   auto &pressure = grid.pressure;
   auto &divergence = grid.divergence;
   const auto &cells = grid.cells;
   const auto &weight = grid.weight;
   const auto &phi = grid.phi.values;
+  const auto &volume_fraction = grid.volume_fraction.values;
   const auto &cell_types = grid.cell_types;
   const int nx = cells.nx, ny = cells.ny, nz = cells.nz, plane = nx * ny;
   const auto inverse_mass = [density](float deposited) {
@@ -163,7 +165,15 @@ bool project_deposited_mass(
       const auto neighbor_cell = cell + offsets[face];
       const int neighbor = index[neighbor_cell];
       if (neighbor < 0) {
-        coefficients[face] /= ghost_fluid_theta(phi[cell], phi[neighbor_cell]);
+        constexpr double plic_theta_min = 0.2;
+        const double theta =
+            !planes.empty()
+                ? plic_face_theta(planes[cell], volume_fraction[cell],
+                                  planes[neighbor_cell],
+                                  volume_fraction[neighbor_cell], face / 2,
+                                  (face % 2 == 0) ? -1 : 1, plic_theta_min)
+                : ghost_fluid_theta(phi[cell], phi[neighbor_cell]);
+        coefficients[face] /= theta;
         equation.neighbor[face] = sentinel;
       } else {
         equation.neighbor[face] = neighbor;

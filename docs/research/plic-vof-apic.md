@@ -140,7 +140,37 @@ following published references:
    - Gather FLIP/APIC velocities (and affine gradients) from the extended field
      and advect markers with divergence-free MAC interpolation + box collision.
 
-## 4. Staged Implementation & Verification Milestones
+## 4. Coupling Integration Plan (Verified Across All Callers)
+
+Before starting Stage 2.1, every coupling and multi-domain caller of
+`flip::MacGrid` and `flip::Simulation` was audited so PLIC-VOF fits Flowspan's
+composable coupling contracts without rework:
+
+| Caller | Current `MacGrid` touchpoints | PLIC-VOF coupling contract |
+| --- | --- | --- |
+| `WindWaterSimulation` (`src/coupling/wind_water.cpp`) | Calls `Simulation::step()`; seeds `particles` directly in `seed_water_block()`; reads `cell_types == fluid` (LBM obstacles) and `phi >= -1.5h` (air drag) | Use `add_volume_fraction_block()` on seed; keep `reconstruct_plic` populating `cell_types` ($\phi < 0$) and narrow-band `phi` in meters ($\le -3h$ deep interior, $+3h$ deep air) so LBM obstacles and surface drag work unchanged |
+| `WindWaterfallSimulation` (`src/coupling/wind_water.cpp`) | Delegates to `ChimeraSimulation`; reads `cell_types` (nested LBM obstacles & spray `has_adjacent_air`) and `phi >= -1.5h` (air drag) | Same coherent `cell_types` + narrow-band `phi` contract; funnel/source inflow updates `volume_fraction` alongside markers |
+| `FlipSurfaceAdapter` (`src/coupling/adapters.cpp`) | Reads `cell_types == fluid` (`ObstacleSample`) and `phi >= -1.5h` (`ForceQuery`) | Solver-agnostic `WorldCoupler` / `LbmFieldAdapter` interfaces require **zero** API changes when `cell_types` and narrow-band `phi` come from PLIC |
+| `LocalDomain` / `halo.cpp` / `seam_projection.cpp` (`src/flip/split/`) | Assembles stages directly; `halo = 2` (`geometry.hpp:9`); exchanges `cell_types` + `phi` in `halo.cpp`; calls `ghost_fluid_theta(own_phi, other_phi)` in `seam_projection.cpp` | `halo = 2` already covers 3×3×3 Youngs normals (1-cell stencil) + 1-cell VOF flux stencil; Stage 2.4a adds `volume_fraction` to `halo.cpp` and flux-owned seam $Q_f$ exchange; narrow-band `phi` keeps `seam_projection.cpp` consistent |
+| `MultirateSimulation` (`src/flip/split/multirate.cpp`) | Assembles stages directly; `copy_prepared_grid()` manually copies `velocity`, `previous`, `weight`, `cell_types`, `phi` | Add `volume_fraction` to `copy_prepared_grid()` so rejected-window replay never silently drops $F$; accumulate seam flux $Q_f$ over multirate windows in Stage 2.4a |
+| `ChimeraSimulation` & `ChimeraPeer` (`src/flip/chimera*.{hpp,cpp}`) | Assembles stages in `run_chimera_substep()`; manual `DomainSnapshot` / `Snapshot` structs omit `phi`/`weight`; exchanges 1-face fringe `velocity`/`pressure` + markers | Add `volume_fraction` to snapshot structs when wired in; Stage 2.4b addresses rotated/nested fringe $F$ transfer (conservative remap vs. interpolation with measured volume error) |
+| `sim_sync` (`include/sync/`) | `CoupledWindows` deep-copies `State` by value; `Stage` enum has 6 transport stages | `CoupledWindows` copies new `MacGrid` vectors automatically; `halo.cpp` can piggyback $F$ on `Stage::velocity` or add an explicit `Stage::volume_fraction` tag in pure transport |
+
+### Design Rules Locked In Before Stage 2.1
+
+1. **Coherent narrow-band `phi` in meters:** `reconstruct_plic` always
+   populates `grid.phi` in meters (`phi_PLIC * h` in mixed cells, narrow-band
+   signed distance clamped to $[-3h, +3h]$ in full/empty neighbors) and
+   `grid.cell_types` ($\phi < 0$) so `WindWater`, `FlipSurfaceAdapter`,
+   `Spray`, and `seam_projection.cpp` all consume one consistent surface.
+2. **Composable stage functions from day one:** Implement PLIC reconstruction,
+   initialization (`box`, `height_fn`, additive block), advection, and
+   extension as standalone `flip_core` functions (`include/flip/plic.hpp`,
+   `src/flip/step_stages.hpp`) — never buried inside `Simulation::step()`.
+3. **Zero silent snapshot drops:** Whenever `volume_fraction` is added to
+   `MacGrid`, keep `copy_prepared_grid` and Chimera snapshot helpers in sync.
+
+## 5. Staged Implementation & Verification Milestones
 
 Each stage must pass its isolated reference checks before starting the next.
 

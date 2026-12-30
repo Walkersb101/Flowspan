@@ -116,6 +116,7 @@ void copy_prepared_grid(MacGrid &dst, const MacGrid &src) {
   dst.weight.w.values = src.weight.w.values;
   dst.cell_types = src.cell_types;
   dst.phi.values = src.phi.values;
+  dst.volume_fraction.values = src.volume_fraction.values;
 }
 }  // namespace
 

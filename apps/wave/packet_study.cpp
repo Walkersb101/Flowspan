@@ -12,6 +12,7 @@
 #include <utility>
 #include <vector>
 
+#include "flip/plic.hpp"
 #include "flip/simulation.hpp"
 
 namespace {
@@ -182,7 +183,14 @@ void initialize_tank(flip::Simulation &water, WaveSampler sample) {
   const WaveField wave(water.grid.cells, kDepth, sample);
   water.particles = seed_markers(water.grid.cells, wave, kSamples);
   water.grid.clear();
+  flip::initialize_volume_fraction(
+      water.grid.volume_fraction, [sample](double x, double z) {
+        return kDepth + sample(x, z, 0.0).elevation_m;
+      });
   water.transfer_particles_to_grid();
+  std::vector<flip::PlicPlane> planes;
+  flip::reconstruct_plic(water.grid.volume_fraction, planes, water.grid.phi,
+                         water.grid.cell_types);
   water.grid.enforce_walls();
   water.timings = {};
 }

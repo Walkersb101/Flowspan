@@ -64,6 +64,7 @@ class ChimeraPeer {
     sim::StaggeredFaces velocity;
     sim::StaggeredFaces previous;
     Field3D pressure;
+    Field3D volume_fraction;
     std::vector<CellType> cell_types;
   };
 

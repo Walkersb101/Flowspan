@@ -36,8 +36,10 @@ struct MacGrid {
   Field3D pressure{cells};
   Field3D divergence{cells};
   // Cell-centered signed distance field (negative in fluid, positive in air)
-  // reconstructed from particle positions for Ghost-Fluid free-surface BCs.
+  // for Ghost-Fluid free-surface BCs and surface coupling bands.
   Field3D phi{cells};
+  // Cell-centered liquid volume fraction F in [0, 1] for conservative PLIC-VOF.
+  Field3D volume_fraction{cells};
   // Cell markers use the same x-fastest indexing as pressure.
   std::vector<CellType> cell_types =
       std::vector<CellType>(pressure.values.size(), CellType::air);
@@ -108,6 +110,8 @@ class Simulation {
   Scenario initial;
   void scatter_particles(const Particles &samples);
   std::vector<float> blended_faces;
+  int plic_step_index_ = 0;
+  bool vof_stale_ = false;
   void apply_gravity(float dt);
   void collide_with_box();
   void collide_with_box(std::array<float, 3> box_min,

@@ -2,6 +2,7 @@ add_library(flip_core
     simulation.cpp
     transfer.cpp
     deposited_mass_projection.cpp
+    plic.cpp
     vorticity.cpp
     chimera.cpp
 )

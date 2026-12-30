@@ -114,8 +114,8 @@ float ChimeraSimulation::sample_world_pressure(
 ChimeraSimulation::DomainSnapshot ChimeraSimulation::capture_snapshot(
     int domain_index) const {
   const auto &sim = *domains_[domain_index];
-  return {sim.particles, sim.grid.velocity, sim.grid.previous,
-          sim.grid.pressure, sim.grid.cell_types};
+  return {sim.particles,     sim.grid.velocity,        sim.grid.previous,
+          sim.grid.pressure, sim.grid.volume_fraction, sim.grid.cell_types};
 }
 
 void ChimeraSimulation::restore_snapshot(int domain_index,
@@ -129,6 +129,7 @@ void ChimeraSimulation::restore_snapshot(int domain_index,
   sim.grid.previous.v.values = snapshot.previous.v.values;
   sim.grid.previous.w.values = snapshot.previous.w.values;
   sim.grid.pressure.values = snapshot.pressure.values;
+  sim.grid.volume_fraction.values = snapshot.volume_fraction.values;
   sim.grid.cell_types = snapshot.cell_types;
 }
 

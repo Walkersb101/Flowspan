@@ -2,6 +2,7 @@
 
 #include <span>
 
+#include "flip/plic.hpp"
 #include "flip/simulation.hpp"
 
 namespace flip {
@@ -37,7 +38,8 @@ bool project_deposited_mass(
     MacGrid &grid, float dt, int begin, int end, double reference_mass,
     bool warm_start = false,
     std::span<const BoundaryPressureBC> boundary_pressures = {},
-    PressureDensity density = PressureDensity::deposited);
+    PressureDensity density = PressureDensity::deposited,
+    std::span<const PlicPlane> planes = {});
 double projection_face_mass(float deposited_weight);
 double ghost_fluid_theta(float phi_fluid, float phi_air);
 
